@@ -66,7 +66,7 @@ own FM-1. The app also adds a big-screen sound library, live play from a MIDI ke
 keyboard for your other music apps.
 
 **Want the iOS/iPad app?** Open a post in this repository's
-[Discussions](https://github.com/kpalaniuk/gnomad-firmware/discussions/categories/ios-app), in the **iOS app** category, and Kyle will get back to you.
+[Discussions](https://github.com/kpalaniuk/gnomad-firmware/discussions) (the "Want the iOS/iPad app?" thread), and Kyle will get back to you.
 
 ## Install
 
