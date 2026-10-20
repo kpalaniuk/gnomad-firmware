@@ -1,157 +1,96 @@
-# Felucca
+# Gnomad Synth V1
 
-[![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
-[![Sponsor](https://img.shields.io/badge/Sponsor-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/hugelton)
+**Free firmware for the M-VAVE FM-1 that a kid can play in a minute, with a full synth underneath.**
 
-![Felucca 1.0](docs/felucca-1.0.png)
+Gnomad replaces the FM-1's own firmware. You don't need an app or an account. You install it from a computer
+with one Python script ([INSTALL.md](INSTALL.md)), and then everything happens on the synth.
 
-**TL;DR:** Felucca 1.0.1 — Big New Features, field testing. Connect your FM-1 to a computer by USB,
-open the [web installer](https://hugelton.github.io/Felucca/) in Chrome or Edge, and press Install;
-no extra hardware is needed. Installing is at your own risk: M-VAVE's updater or the installer's
-**Return to official V15** takes you back.
+<p>
+<img src="tests/gn_screens/easy-3c-pick.png" width="200" alt="The picture picker: the Gnome in the middle, organ, bells and drums around it">
+<img src="tests/gn_screens/easy-3b-bells.png" width="200" alt="The Bells sound, with its four coloured knob bars">
+<img src="tests/gn_screens/easy-9b-gnome-sings.png" width="200" alt="The Gnome sound page">
+</p>
+<p>
+<img src="tests/gn_screens/easy-flow1-grooves.png" width="200" alt="The GROOVES page: five factory grooves on keys 1 to 5, your own on keys 6 to 9">
+<img src="tests/gn_screens/easy-flow1-recording-click.png" width="200" alt="Recording a loop on track 1 with the click on">
+<img src="tests/gn_screens/easy-flow1-restart-next-bar.png" width="200" alt="Restart the loop at the next bar">
+</p>
 
-Multi-engine synthesizer firmware for the M-VAVE FM-1. Please report what you find in
-[Issues](https://github.com/hugelton/Felucca/issues).
+## What's different about it
 
-- Install: [web installer](https://hugelton.github.io/Felucca/) (Chrome or Edge, USB), or `tools/fm1_install.py` from a terminal
-- Editor: [web editor](https://hugelton.github.io/Felucca/webapp/editor/)
-- Build: [BUILDING.md](BUILDING.md)
+There are plenty of FM-1 firmwares. This one is built to be **easy**, so it works for kids and for adults who have
+never touched a synth.
 
-## Features
+- **EASY mode, in pictures.** Turn one knob and you pick a picture: the Gnome, organ, bells, laser, whale,
+  choir, cloud, piano, funny sounds or drums. That's **10 pictures and 57 sounds**, and you don't have to be
+  able to read to find one.
+- **Four coloured knobs** (blue, green, yellow, vermilion) that shape the sound you picked. Each sound gives
+  its knobs their own jobs, and the screen names each job in the knob's colour. You can't turn them wrong. If
+  something sounds odd, turn it back.
+- **The Gnome sings.** Each key gets its own syllable.
+- **Grooves.** Five ready-made loops (Head Nod, Floor Filler, Rainy Desk, Night Bus, Sky Garden) to play along with or
+  build on. Keys 6 to 9 hold your own four saved songs.
+- **Record a loop.** Press REC and then PLAY, wait for the 4-3-2-1 count-in, and play. It goes round and round.
+  Hold SAVE to undo, and the screen tells you what it took off.
+- **Play it live.** Hold PLAY and the loop restarts on the next bar. Press GLO + PLAY and it stops at the end of the
+  bar. Hold GLO and play keys for a fill, or hold FX and play keys to try a sound without recording it.
+- **Advanced mode is still there.** Hold HOME + SAVE for 2 seconds to switch between the two modes. You get four
+  tracks, a step sequencer, effects, MIDI over USB and TRS, and every page of the synth. Your music stays as it is.
 
-- **Thirteen engines** (below), each with its own factory presets
-- **Four tracks**, one synth part each with its own engine and sound (drums are the DRUM engine or
-  the SAMPLE engine's GM kit); 8 voices shared between them. ALGORITHM selects the track on every page
-- **Sequencer:** 64 steps per track with chords, ties, accent, slide and per-step chance; a piano
-  roll of the steps; a drum grid (white keys = steps, black keys = lanes); motion recording of knob
-  moves; live loop recording with overdub; divisions from 1/32 to 4 bars; loading a sound never
-  touches your patterns
-- **Songs:** chain patterns A–D
-- **Chord keys:** one finger plays an in-key chord (triads or sevenths of the scale, or fixed chord
-  shapes), with voicings; on the keys, MIDI in, recording and the arpeggiator
-- **Arpeggiator** with REPEAT and a beat LED, 16 scales with a white-key mode, glide,
-  MONO / LEGATO / UNISON
-- **Modulation matrix:** 4 slots per track, MIDI controllers as sources
-- **Effects:** distortion and the SLICER per track; chorus, delay and reverb sends (the reverb as
-  ROOM or SPRING); master limiter
-- **FX layer:** hold FX for repeat, reverse, filter sweeps, tape stop, freeze and a harmonizer
-  (OCT UP / OCT DN with shimmer), and mutes on the black keys
-- **Quick layers:** hold FX, GLO, SCL or EDIT for shortcuts on the keys and knobs; one-step undo
-  (SAVE held); REC on every page; OCT+ confirms, OCT- goes back
-- **Presets:** factory presets, 32 user preset slots and 4 projects, named on the device;
-  projects from every earlier version load
-- **Screen:** flat UI with Inter Tight and Fukiai icons, 8 palettes including grayscale and high contrast
-- **LEDs:** idle buttons and keys glow dim so the panel can be found in the dark (MENU > LEDS INV: the
-  official firmware's look); PLAY turns green while playing; the keys show the notes the sequencer plays
-- **USB:** class-compliant MIDI in and out, and a 44.1 kHz stereo audio input ("Felucca") that
-  records the master output on the computer, no driver needed
-- **MIDI:** USB and TRS MIDI in; channels 1–4 play tracks 1–4 (other channels the selected track),
-  and the keys send on the track's channel; pitch bend, sustain, panic; clock from internal, USB or TRS
-- **Web:** editor for every parameter (with a 6-operator FM patch editor), step grid, mixer,
-  preset library, sample upload and recording with trim; full backup and restore; return to the
-  official firmware
+## Help, on the synth and on the web
 
-## Controls
+- **On the synth:** the band at the bottom of every screen tells you what the buttons and knobs do right now,
+  in plain words, for example `SOUNDS (PRESETS)  PAGES (SELECT)`. If a knob does nothing on a sound, the
+  screen says so and tells you why.
+- **How-to:** [gnomad.cc/how-to](https://gnomad.cc/how-to/) explains it short and plain: picking a sound, the
+  four knobs, making a beat, recording a loop, performing, grooves, saving and undo.
+- **The map:** [gnomad.cc/map](https://gnomad.cc/map/) shows the whole synth on two sheets: every button, every
+  held button and every page.
 
-![FM-1 controls with Felucca 1.0](docs/panel.jpg)
+<p>
+<a href="docs/gnomad/gnomad-map-controls.png"><img src="docs/gnomad/gnomad-map-controls.png" width="380" alt="The map, sheet 1: every button, knob, layer and page"></a>
+<a href="docs/gnomad/gnomad-map-sound.png"><img src="docs/gnomad/gnomad-map-sound.png" width="380" alt="The map, sheet 2: sounds, effects, motion and the loop"></a>
+</p>
 
-- **SELECT** sets the BPM, **MASTER** the volume, **ALGORITHM** picks the track (T1–T4) and
-  **PRESETS** its sound. **KNOB 1–4** edit the four columns of the page
-- FX, SCL, ENV, LFO, EDIT, GLO, SAVE, ARP and SEQ open their pages; press again for the next page.
-  HOME returns home
-- **Held:** FX, GLO, SCL and EDIT open their quick layers; SAVE is undo, HOME the menu, SEQ the song
-- PLAY starts and stops all four tracks; REC arms the selected track, on every page
-- OCT− / OCT+ shift the octave (both: reset). On action pages, in dialogs and the menu, OCT+ does it
-  and OCT− goes back
-- Save a sound: stop, tap SAVE, pick a slot with KNOB 1, then OCT+ and OCT+ again (name it with the keys)
+<sub>The map sheets were drawn from firmware 81727bd, a few days before this release. One thing has changed
+since then: on drum kits, the black keys now play soft "ghost" hits of the drum next to them (see
+[CHANGES.md](CHANGES.md)).</sub>
 
-## Engines
+## Lessons are coming in the app, not in the firmware
 
-In the order the device lists them:
+The firmware has **no lessons built in**. It has the on-screen help described above, and that's all.
 
-- **ANALOG**: virtual analog; two oscillators, noise, drive, resonant low-pass filter
-- **FM6**: classic 6-operator FM (Dexed-based): 32 algorithms, a full patch per track edited in the
-  web editor, macros on the device, an algorithm chart on screen
-- **PHASE**: phase distortion (ported from CrispyZebra)
-- **LOFI**: chiptune; pulse, triangle, saw, noise and a 4-bit wave RAM, stepped envelope, sweep, arpeggio
-- **SAMPLE**: multisampled instruments, a GM percussion set and 3 user sample slots
-- **VOICE**: formant oscillator, sung vowels
-- **TRIO**: 3 oscillators with ring modulation and sync, multimode filter
-- **WHEEL**: tonewheel-style organ; drawbar registrations, percussion, key click, drive, rotary speaker
-- **GRAIN**: granular textures from the built-in samples or a user slot
-- **PHYS**: physical models: modal resonators, strings, struck membranes, sympathetic strings
-- **NOISE**: noise from analog to digital: colours, crackle, shift-register and metallic tones
-- **SLICE**: a drum break or your own sample cut into slices, one per key; set the slices by hand
-  on the SLICES page
-- **DRUM**: an 8-lane kit of Felucca's own drum voices on the General MIDI key map
+The lessons live in the **Gnomad app for iPhone and iPad**, which isn't out yet. It includes *Music with the
+Gnome*, short lessons on sound, keys, beats and chords, plus a Learning pack for kids. You play them on your
+own FM-1. The app also adds a big-screen sound library, live play from a MIDI keyboard, and the FM-1 as a
+keyboard for your other music apps.
 
-The DIGITAL engine of 0.9 has been replaced by FM6: projects and presets with DIGITAL sounds load
-as FM6 sounds converted from them.
+**Want the iOS/iPad app?** Open a post in this repository's
+[Discussions](https://github.com/kpalaniuk/gnomad-firmware/discussions/categories/ios-app), in the **iOS app** category, and Kyle will get back to you.
 
-**SLICER** (FX page, every track): a tempo-synced 16-step gate or stutter, with 16 patterns.
+## Install
 
-## Scale keyboard
+See **[INSTALL.md](INSTALL.md)**. In short: Python 3, `mido` and `python-rtmidi`, then
+`python3 tools/fm1_install.py gnomad-v1-3487b55.fwsc`. You can download the package from this repository's
+Releases. INSTALL.md also covers how to go back to M-VAVE's firmware or to Felucca. Please read its warning
+before you start.
 
-On the **SCL** page, set **QNT** to WHITE to play the selected scale using only the
-white keys (SNAP keeps every key and rounds it down to the scale). C4 plays **ROOT**; consecutive white keys play consecutive scale notes
-above and below it. Black keys are silent, including during live recording and
-step entry. **TRN** transposes the resulting notes; the octave buttons shift them
-by full octaves. Set QNT to OFF for the normal chromatic keyboard. QNT SEQ snaps the keys like SNAP and
-also maps the sequenced notes onto the current ROOT / SCALE as they play (the steps are not changed; drum
-kits are never quantized).
+Installing custom firmware is at your own risk.
 
-Available scales: chromatic (CHR), major (MAJ), natural minor (MIN), Dorian (DOR),
-Mixolydian (MIX), major pentatonic (PEN), minor pentatonic (MPEN), harmonic minor
-(HARM), Phrygian (PHRY), Lydian (LYD), Locrian (LOC), ascending melodic minor (MEL),
-minor blues (BLUES), whole tone (WHOLE), half-whole diminished (DIMHW), and
-whole-half diminished (DIMWH). Scales with other than seven notes continue across
-the white keys without repeating notes; their roots need not fall on every C key.
-Drum kits and incoming MIDI keep their own note mapping.
+## What's in this repository
 
-Press **SCL** again for the **CHORD** page: CHRD picks the chord keys (OFF, the scale's triads or
-sevenths, or a fixed shape) and VOIC the voicing.
+This is the complete source of release 11, "Gnomad Synth V1 3487b5", byte for byte the source tarball
+published beside the package. What's new is in [CHANGES.md](CHANGES.md). Every change made to Felucca is
+recorded in [FORK.md](FORK.md). [BUILDING-GNOMAD.md](BUILDING-GNOMAD.md) explains how to build it.
+[FELUCCA-README.md](FELUCCA-README.md) is Felucca's own README, unchanged.
 
-## Layout
+## Credits and licence
 
-| Path | What |
-| --- | --- |
-| `firmware/` | firmware sources: `src/` app, `hal/` hardware layer, `loader/` update loader |
-| `tools/` | build script, generators, package maker, installer and sample uploader |
-| `assets/` | UI font, icon names, CC0 instrument samples |
-| `web/` | web installer and editor sources |
-| `tests/` | tests that run on the build machine |
-| `LICENSES/` | licence texts of the bundled font, icons, ported DSP and SDK files |
+Gnomad is based on **[Felucca](https://github.com/hugelton/Felucca) 1.0.1 by Leo Kuroshita / Hügelton
+Instruments**, the open multi-engine firmware for the FM-1. Thank you, Leo. Like Felucca, Gnomad is free
+software under the **GNU General Public License v3.0 only** ([LICENSE](LICENSE)). The other parts (DSP ports,
+fonts, icons, samples, the FM kernel) carry their own licences, and those are listed in
+[LICENSING.md](LICENSING.md) and [LICENSES/](LICENSES/).
 
-## Support
-
-If Felucca is useful to you, [sponsoring on GitHub](https://github.com/sponsors/hugelton) or a donation
-on [itch.io](https://hugelton.itch.io/felucca) helps keep its development going.
-
-Pull requests are welcome, and so are ideas and requests: post them in
-[Discussions](https://github.com/hugelton/Felucca/discussions) or on X ([@kurogedelic](https://x.com/kurogedelic)).
-
-## Credits
-
-- **[Hügelton Instruments](https://hugelton.com)** (Leo Kuroshita, [@kurogedelic](https://github.com/kurogedelic)):
-  Felucca itself; the PHASE engine's waveforms (a C port of the oscillator of
-  [CrispyZebra](https://github.com/hugelton/CrispyZebra), GPL-3.0); the DRUM voices; the Hügelton Sample
-  Pack (the drum samples, GPL-3.0-only, not CC0); the [Fukiai](https://github.com/hugelton/Fukiai) icon
-  font ([MIT](LICENSES/MIT-Fukiai.txt))
-- Font: [Inter Tight](https://github.com/rsms/inter-tight) by The Inter Project Authors, [SIL OFL 1.1](LICENSES/OFL-InterTight.txt)
-- Samples: [Versilian Studios](https://versilian-studios.com/) [VSCO-2 Community Edition](https://github.com/sgossner/VSCO-2-CE) and [VCSL](https://github.com/sgossner/VCSL), CC0 1.0 ([attribution](assets/samples-cc0/ATTRIBUTION.txt))
-- VOICE engine: after [klattsch](https://github.com/tgies/klattsch) by Tony Gies (MIT); formant data from Klatt (1980) and Hillenbrand et al. (1995)
-- PHYS engine: models ported from [DaisySP](https://github.com/electro-smith/DaisySP) by Electrosmith and Emilie Gillet ([MIT](LICENSES/MIT-DaisySP.txt)) and from Emilie Gillet's [eurorack](https://github.com/pichenettes/eurorack) code ([MIT](LICENSES/MIT-Rings.txt))
-- FM6 engine: msfa from [Dexed](https://github.com/asb2m10/dexed) by Google Inc. and Pascal Gauthier ([Apache-2.0](LICENSES/Apache-2.0-msfa.txt))
-- Package format and boot files: [JieLi AC79 SDK](https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK) ([Apache-2.0](LICENSES/Apache-2.0.txt); three of its files are in every package, none in this tree)
-- Contributions: [keremimo](https://github.com/keremimo) (white-key scales, #2), [ChanceTheMaker](https://github.com/ChanceTheMaker)
-  (TRS MIDI, bend, sustain and clock, palettes, favourites, editor display settings: #8, #10, #11, #12),
-  [andreahaku](https://github.com/andreahaku) (sample recording and trim, #29; SLICE manual slices and tests, #27, #22)
-
-## Licence
-
-Free software: [GPL-3.0-only](LICENSE), the Hügelton Sample Pack included. The bundled font and the
-ported DSP keep their own licences ([LICENSES/](LICENSES/)); details in [LICENSING.md](LICENSING.md).
-
-M-VAVE and FM-1 are trademarks of their respective owners. Felucca is not affiliated with or endorsed by them.
-
-Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+Gnomad is made by Kyle Palaniuk. It isn't affiliated with or endorsed by M-VAVE or Hügelton Instruments.
+FM-1 is a product of M-VAVE. "Felucca" and "Hügelton Instruments" are Hügelton's names.
