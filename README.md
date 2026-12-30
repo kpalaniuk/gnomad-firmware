@@ -2,6 +2,8 @@
 
 **Free firmware for the M-VAVE FM-1 that a kid can play in a minute, with a full synth underneath.**
 
+> **Newer FM-1s: please wait.** FM-1s sold since about autumn 2026 may have a newer memory chip that release 12 doesn't support. On those, Gnomad can install, but then it can't save or update, and it can't return to the original firmware the normal way. Please wait for the next release.
+
 Gnomad replaces the FM-1's own firmware. You don't need an app or an account. You install it from a computer
 with one Python script ([INSTALL.md](INSTALL.md)), and then everything happens on the synth.
 
