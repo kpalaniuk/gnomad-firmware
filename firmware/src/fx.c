@@ -318,6 +318,7 @@ static void fx_buses(const int32_t *cho_in, const int32_t *dly_in, const int32_t
 static void events_block(uint32_t n);                    /* seq.c */
 static int32_t send_c[CTL], send_d[CTL], send_r[CTL], wet[CTL], mix_l[CTL], mix_r[CTL];
 
+#if !GN_ONLY                                            /* Gnomad (FORK.md): gn_lean.c has its own */
 /* one synth part into the dry mix and the sends; a part with no voice sounding costs
  * the LFO tick and a cleared buffer only (after the DIST tail has run out) */
 static void mix_part(track_t *t, uint32_t n)
@@ -362,6 +363,7 @@ static void mix_part(track_t *t, uint32_t n)
     if (mod.on)
         mod_end(t);                                     /* the stored values back */
 }
+#endif
 
 /* the master with the FX layer's effects between its level and master_out (perform.c) */
 static __attribute__((noinline)) void perf_master(int32_t *out, uint32_t n)
@@ -380,6 +382,9 @@ static __attribute__((noinline)) void perf_master(int32_t *out, uint32_t n)
     }
 }
 
+#if GN_ONLY
+#include "gn_lean.c"                                    /* Gnomad (FORK.md): the mix with no Felucca engine */
+#else
 static void mix_block(int32_t *out, uint32_t n)
 {
     uint32_t i;
@@ -408,3 +413,4 @@ static void mix_block(int32_t *out, uint32_t n)
         out[2u * i + 1u] = r;
     }
 }
+#endif

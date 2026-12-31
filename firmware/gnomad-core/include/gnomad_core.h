@@ -7,7 +7,6 @@ extern "C" {
 #endif
 #define GC_API_VERSION 0x00010300u /* 1.3: gc_macro_* (SPEC/CHANGES-1.3.0-macros) */
 #define GC_PROFILE_FX1 0x00010300u /* 1.3: per-sound macro maps (CHANGES-1.3.0-macros); rendering = 1.2 (msfa FM CHANGES-1.1.5, peaks drums CHANGES-1.2.0) + the SPACE plate (CHANGES-1.2.1-fx) + the ensemble chorus (CHANGES-1.2.2-ensemble) */
-#define GC_STATE_BYTES 7168u
 #define GC_FX_BYTES 65536u
 #define GC_ALIGN 8u
 #define GC_PATCH_BYTES 128u
@@ -15,7 +14,10 @@ extern "C" {
 #define GC_MAX_EVENTS 64u
 #define GC_MAX_AT_OFFSET 16u
 #define GC_TRACKS 4u
+#ifndef GC_VOICES /* a host with the processor for more may ask for them: the whole build, not one file */
 #define GC_VOICES 8u
+#endif
+#define GC_STATE_BYTES (3072u + 512u * GC_VOICES) /* 7168 with 8 */
 #define GC_MAX_SAMPLES 3u
 #define GC_NONE 0xffffffffu
 

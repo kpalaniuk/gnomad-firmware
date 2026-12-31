@@ -31,8 +31,8 @@
 // for the Gnomad sound core (2026-10-12, SPEC/CHANGES-1.2.1-fx, PROVENANCE.md):
 // float became int16 lines and Q15 gains truncated toward zero; the tank runs
 // at 22.05 kHz between halfband filters with its line lengths scaled by
-// 0.5914 to the nearest primes; our own LFOs, size law, output level and
-// lazy clears; the ensemble is mono with our centre, depth/rate controls and
+// 0.5914 to the nearest primes; our own LFOs, size law and output level;
+// the tank runs section by section over a block; the ensemble is mono with our centre, depth/rate controls and
 // tap weight. Included once by src/fx.c (owner-authored echo, codec, silence
 // logic and the frame driver, SPEC/20), whose helpers it uses.
 #ifndef GC_FX_PLATE_H
@@ -50,9 +50,9 @@ static void chorus_rate(gc_core *c) {
   }
 }
 
-static inline int32_t chorus_rd(const gc_core *c, const uint8_t *line, uint32_t i) {
-  /* age 0 = the slot written this frame; older than the count: zero */
-  return ((c->fx.cw - i) & 1023u) < c->fx.ccnt ? ld16(line + 2u * i) : 0;
+/* The chorus line as words (pool offset GC_FX_CHORUS_OFF is even). */
+GC_INLINE gc_i16a *chorus_line(gc_core *c) {
+  return (gc_i16a *)(void *)(c->fx_pool + GC_FX_CHORUS_OFF);
 }
 
 /* Control tick: tap k's delay target is GC_ENS_CENTER + depth*(sin(slow_k) +
@@ -62,8 +62,8 @@ static inline int32_t chorus_rd(const gc_core *c, const uint8_t *line, uint32_t 
  * The taps then move linearly to the targets over the next GC_KRATE
  * frames. Delays stay within 800 +- 211.2 frames of the 1024-word line. */
 #if GC_FX_ENSEMBLE
-static void chorus_targets(gc_core *c) {
-  uint32_t depth = c->mramp[GC_MR_CHORUS_DEPTH].cur, k;
+static void chorus_targets(gc_core *c, uint32_t depth) {
+  uint32_t k;
   for (k = 0; k < 3u; k++) {
     int32_t s = gc_sin32(c->fx.clfo + k * 1431655765u);
     int32_t f = gc_sin32(c->fx.clfo2 + k * 1431655765u);
@@ -75,103 +75,207 @@ static void chorus_targets(gc_core *c) {
 }
 #endif
 
-#if GC_FX_ENSEMBLE
-static int32_t fx_chorus(gc_core *c, int32_t in) {
-  uint8_t *line = c->fx_pool + GC_FX_CHORUS_OFF;
-  int32_t sum = 0;
-  uint32_t k;
-  st16(line + 2u * c->fx.cw, in);
-  if (c->fx.ccnt < 1024u) {
-    c->fx.ccnt++;
-  }
-  for (k = 0; k < 3u; k++) {
-    uint32_t p = (((uint32_t)c->fx.cw << 16) - (uint32_t)c->fx.ctap[k]) & ((1024u << 16) - 1u);
+/* o += the line at Q16 position p, p+step, ..., linearly interpolated. The
+ * delays lie between 336 and 1012 frames: a block's own writes are never
+ * read by it, and reading first keeps the oldest slots intact. */
+GC_HOT static void chorus_read(int32_t *o, const gc_i16a *line, uint32_t p, uint32_t step,
+                               unsigned n) {
+#if GC_FX_ASMS
+  p &= 0x3ffffffu; /* 1024 frames; the reads advance less than two a frame */
+#endif
+  GC_FX_ASM((p >> 16) + 2u * n < 1023u, fxa_chorus(o, (const int16_t *)(const void *)line, p, step, n))
+  do {
     uint32_t i = p >> 16;
-    int32_t a = chorus_rd(c, line, i), b = chorus_rd(c, line, (i + 1u) & 1023u);
-    sum += a + (int32_t)gc_Rp2((int64_t)(b - a) * (int64_t)(p & 0xffffu), 16u);
+    *o++ += gc_lerp16(line[i & 1023u], line[(i + 1u) & 1023u], p & 0xffffu);
+    p += step;
+  } while (--n);
+}
+
+#if GC_FX_ENSEMBLE
+/* m frames of the three taps from frame k of the block on; the taps move by
+ * cstep before each read. */
+static void chorus_taps(gc_core *c, int32_t *o, unsigned k, unsigned m) {
+  unsigned i;
+  for (i = 0; i < 3u; i++) {
+    uint32_t step = 65536u - (uint32_t)c->fx.cstep[i];
+    uint32_t p = ((c->fx.cw + k) << 16) - (uint32_t)c->fx.ctap[i] - (uint32_t)c->fx.cstep[i];
+    GC_FAR(chorus_read)(o, chorus_line(c), p, step, m);
   }
-  c->fx.cw = (uint16_t)((c->fx.cw + 1u) & 1023u);
-  /* x 5/8 per tap: Rings weighs each tap 0.33; three partly decorrelated
-   * taps then return 5.5 dB less energy than the single-tap chorus did, so
-   * 5/8 (+5.5 dB) keeps WOBBLE's chorus amount where content left it. */
-  return gc_Rp2s(sum * 5, 3u);
 }
 #else
 /* The SPEC/20 single-tap chorus: delay_Q16 = 528*65536 + R(depth*65536*
  * sin32(lfo),32767), lfo = this frame's phase before its advance. */
-static int32_t fx_chorus(gc_core *c, int32_t in, uint32_t lfo) {
-  uint8_t *line = c->fx_pool + GC_FX_CHORUS_OFF;
-  int32_t sl = gc_sin32(lfo), a, b;
-  uint32_t p, i, dm;
-  st16(line + 2u * c->fx.cw, in);
-  if (c->fx.ccnt < 1024u) {
-    c->fx.ccnt++;
+static void chorus_tap(gc_core *c, int32_t *o, unsigned k, unsigned m, const uint16_t *depth,
+                       unsigned st) {
+  unsigned j;
+  for (j = 0; j < m; j++) {
+    int32_t sl = gc_sin32(c->fx.clfo + j * c->fx.cinc);
+    /* |n| < 192*65536*32767 < 2^40: the magnitude by the exact nested /32767
+     * fold, then the sign. */
+    uint32_t dm = (uint32_t)gc_fdiv32767((uint64_t)depth[j * st] * 65536u *
+                                             (uint32_t)(sl < 0 ? -sl : sl) +
+                                         16383u);
+    uint32_t p = ((c->fx.cw + k + j) << 16) - (uint32_t)(528 * 65536) +
+                 (sl < 0 ? dm : (uint32_t)0 - dm);
+    chorus_read(o + j, chorus_line(c), p, 0u, 1u);
   }
-  /* |n| < 192*65536*32767 < 2^40: the magnitude by the exact nested /32767
-   * fold, then the sign. */
-  dm = (uint32_t)gc_fdiv32767((uint64_t)c->mramp[GC_MR_CHORUS_DEPTH].cur * 65536u *
-                                  (uint32_t)(sl < 0 ? -sl : sl) +
-                              16383u);
-  p = ((uint32_t)c->fx.cw << 16) - (uint32_t)(528 * 65536) +
-      (sl < 0 ? dm : (uint32_t)0 - dm);
-  p &= (1024u << 16) - 1u; /* Euclidean modulo 1024*65536 */
-  i = p >> 16;
-  a = chorus_rd(c, line, i);
-  b = chorus_rd(c, line, (i + 1u) & 1023u);
-  c->fx.cw = (uint16_t)((c->fx.cw + 1u) & 1023u);
-  return a + (int32_t)gc_Rp2((int64_t)(b - a) * (int64_t)(p & 0xffffu), 16u);
 }
 #endif
+
+/* After the reads: the block's input into the line, the taps' sum scaled.
+ * x 5/8 per tap: Rings weighs each tap 0.33; three partly decorrelated taps
+ * then return 5.5 dB less energy than the single-tap chorus did, so 5/8
+ * (+5.5 dB) keeps WOBBLE's chorus amount where content left it. */
+static void chorus_write(gc_core *c, const int32_t *in, int32_t *r, unsigned n) {
+  gc_i16a *line = chorus_line(c);
+  uint32_t w = c->fx.cw;
+  unsigned k;
+  for (k = 0; k < n; k++) {
+    line[w] = (int16_t)(in ? in[k] : 0);
+    w = (w + 1u) & 1023u;
+#if GC_FX_ENSEMBLE
+    r[k] = gc_Rp2s(r[k] * 5, 3u);
+#endif
+  }
+  (void)r;
+  c->fx.cw = (uint16_t)w;
+  c->fx.ccnt = (uint16_t)(c->fx.ccnt + n < 1024u ? c->fx.ccnt + n : 1024u);
+}
 
 /* ---- SPACE: the plate (P1) ------------------------------------------ */
 
 enum { AP1, AP2, AP3, AP4, DAP1A, DAP1B, DEL1, DAP2A, DAP2B, DEL2 };
 #define KAP GC_PLATE_KAP
 #define GIN GC_PLATE_GIN
+#define GC_PLATE_AP1_TAIL 66u /* plate_tail[AP1] */
+GC_STATIC_ASSERT(KAP == 20480u); /* 5/8, and the tail of 66: also in fx_pi32.h */
 
-/* trunc(x*k/2^15) toward zero; |x| < 2^18, k < 2^14, or |x| < 2^17, k < 2^15
- * (the product's magnitude stays below 2^32). */
-static inline int32_t pm(int32_t x, uint32_t k) {
-  uint32_t m = ((x < 0 ? (uint32_t)0 - (uint32_t)x : (uint32_t)x) * k) >> 15;
-  return x < 0 ? -(int32_t)m : (int32_t)m;
+/* trunc(x*k/2^15) toward zero for |x*k| < 2^31. */
+GC_INLINE int32_t pm(int32_t x, uint32_t k) {
+  int32_t p = x * (int32_t)k;
+  return (p + (int32_t)((uint32_t)(p >> 31) >> 17)) >> 15;
 }
-static inline int32_t sat16(int32_t x) {
-  return x > 32767 ? 32767 : (x < -32768 ? -32768 : x);
+/* The same for wider x and k < 2^14: the high word of x*k*2^17. */
+GC_INLINE int32_t pmw(int32_t x, int32_t k17) {
+  return (int32_t)(((int64_t)x * k17 + (int64_t)(uint32_t)(x >> 31)) >> 32);
+}
+GC_INLINE int32_t sat16(int32_t x) {
+  x = x > 32767 ? 32767 : x;
+  return x < -32768 ? -32768 : x;
 }
 
-/* Word at offset off of line k (ring index wp+base+off, wrapped once). */
-static inline uint8_t *pw(gc_core *c, unsigned k, uint32_t off) {
+/* The tank's ring runs backwards: at tick t of a block, offset off of line k
+ * is the word at_(c, k, off) - t (wrapped once). */
+GC_INLINE uint32_t at_(const gc_core *c, unsigned k, uint32_t off) {
   uint32_t i = c->fx.pwp + plate_base[k] + off;
-  if (i >= GC_FX_PLATE_WORDS) {
-    i -= GC_FX_PLATE_WORDS;
+  return i >= GC_FX_PLATE_WORDS ? i - GC_FX_PLATE_WORDS : i;
+}
+#define PDEC(i) ((i) ? (i) - 1u : GC_FX_PLATE_WORDS - 1u)
+
+/* Clouds' Read(TAIL, s) then WriteAllPass(s') over n ticks; acc in place.
+ * Every delay is longer than a block. */
+GC_HOT static void plate_ap(int32_t *acc, gc_i16a *z, uint32_t rd, uint32_t wr, unsigned n) {
+  GC_FX_ASM(rd >= n - 1u && wr >= n - 1u, fxa_ap(acc, FXC(rd), FXP(wr), n))
+  do {
+    int32_t r = z[rd], w;
+    w = sat16(*acc + pm(r, KAP));
+    z[wr] = (int16_t)w;
+    *acc++ = r - pm(w, KAP);
+    rd = PDEC(rd);
+    wr = PDEC(wr);
+  } while (--n);
+}
+/* The line read with -kap and written with +kap (dap1a, dap2b). */
+GC_HOT static void plate_an(int32_t *acc, gc_i16a *z, uint32_t rd, uint32_t wr, unsigned n) {
+  GC_FX_ASM(rd >= n - 1u && wr >= n - 1u, fxa_an(acc, FXC(rd), FXP(wr), n))
+  do {
+    int32_t r = z[rd], w;
+    w = sat16(*acc - pm(r, KAP));
+    z[wr] = (int16_t)w;
+    *acc++ = r + pm(w, KAP);
+    rd = PDEC(rd);
+    wr = PDEC(wr);
+  } while (--n);
+}
+/* ap1 with the smear inside its loop: offset W is rewritten from the
+ * interpolated offset q (6..41), then the allpass. Its reads depend on this
+ * block's writes, so it runs tick by tick. */
+GC_HOT static void plate_ap1(int32_t *acc, gc_i16a *z, uint32_t wr, const uint32_t *q,
+                             unsigned n) {
+  GC_FX_ASM(wr >= n - 1u && wr + GC_PLATE_AP1_TAIL < GC_FX_PLATE_WORDS,
+            fxa_ap1(acc, FXP(wr), q, n))
+  do {
+    uint32_t i = wr + (*q >> 16), f = (*q++ & 0xffffu) >> 1, j;
+    int32_t a, r, w;
+    i = i >= GC_FX_PLATE_WORDS ? i - GC_FX_PLATE_WORDS : i;
+    j = i + 1u == GC_FX_PLATE_WORDS ? 0u : i + 1u;
+    a = z[i];
+    a += pm(z[j] - a, f);
+    i = wr + GC_PLATE_SMEAR_W;
+    z[i >= GC_FX_PLATE_WORDS ? i - GC_FX_PLATE_WORDS : i] = (int16_t)a;
+    i = wr + GC_PLATE_AP1_TAIL;
+    r = z[i >= GC_FX_PLATE_WORDS ? i - GC_FX_PLATE_WORDS : i];
+    w = sat16(*acc + pm(r, KAP));
+    z[wr] = (int16_t)w;
+    *acc++ = r - pm(w, KAP);
+    wr = PDEC(wr);
+  } while (--n);
+}
+/* Half of the loop: acc = in + line*krt through the low-pass state lp. The
+ * line is read at rd (del1), or the values read before are in d2 (del2). */
+GC_HOT static int32_t plate_lp(int32_t *acc, const int32_t *in, const gc_i16a *z, uint32_t rd,
+                               uint32_t krt, int32_t oml17, int32_t lp, unsigned n) {
+#if GC_FX_ASMS
+  if (rd >= n - 1u) {
+    return fxa_lp(acc, in, FXC(rd), krt, oml17, lp, n);
   }
-  return c->fx_pool + GC_FX_PLATE_OFF + 2u * i;
+#endif
+  do {
+    int32_t x = *in++ + pm(z[rd], krt);
+    lp = x - pmw(x - lp, oml17);
+    *acc++ = lp;
+    rd = PDEC(rd);
+  } while (--n);
+  return lp;
 }
-/* A read of a word last written `age` ticks ago: zero if before the clear. */
-static inline int32_t prd(gc_core *c, unsigned k, uint32_t off, uint32_t age) {
-  return age <= c->fx.pcnt ? ld16(pw(c, k, off)) : 0;
+GC_HOT static int32_t plate_lpd(int32_t *acc, const int32_t *in, const int32_t *d2, uint32_t krt,
+                                int32_t oml17, int32_t lp, unsigned n) {
+  do {
+    int32_t x = *in++ + pm(*d2++, krt);
+    lp = x - pmw(x - lp, oml17);
+    *acc++ = lp;
+  } while (--n);
+  return lp;
 }
-/* Linear interpolation at Q16 offset q (Clouds' Interpolate). */
-static inline int32_t pint(gc_core *c, unsigned k, uint32_t q) {
-  uint32_t o = q >> 16;
-  int32_t a = prd(c, k, o, o), b = prd(c, k, o + 1u, o + 1u);
-  return a + pm(b - a, (q & 0xffffu) >> 1);
+GC_HOT static void plate_mod(int32_t *o, const gc_i16a *z, uint32_t wr, const uint32_t *q,
+                             unsigned n) {
+  GC_FX_ASM(wr >= n - 1u && wr + GC_PLATE_MOD_C + GC_PLATE_MOD_A + 2u < GC_FX_PLATE_WORDS,
+            fxa_mod(o, FXC(wr), q, n))
+  do {
+    uint32_t i = wr + (*q >> 16), f = (*q++ & 0xffffu) >> 1, j;
+    int32_t a;
+    i = i >= GC_FX_PLATE_WORDS ? i - GC_FX_PLATE_WORDS : i;
+    j = i + 1u == GC_FX_PLATE_WORDS ? 0u : i + 1u;
+    a = z[i];
+    *o++ = a + pm(z[j] - a, f);
+    wr = PDEC(wr);
+  } while (--n);
 }
-/* Clouds' Read(TAIL, s) then WriteAllPass(s'): returns the new accumulator.
- * neg: the line read with -kap and written with +kap (dap1a, dap2b). */
-static inline int32_t pap(gc_core *c, unsigned k, int32_t acc, int neg) {
-  int32_t r = prd(c, k, plate_tail[k], plate_age[k]), w;
-  acc += neg ? -pm(r, KAP) : pm(r, KAP);
-  w = sat16(acc);
-  st16(pw(c, k, 0), w);
-  return neg ? r + pm(w, KAP) : r - pm(w, KAP);
+/* Saturated store of acc into a line; o += the stored value. */
+GC_HOT static void plate_st(const int32_t *acc, int32_t *o, gc_i16a *z, uint32_t wr, unsigned n) {
+  GC_FX_ASM(wr >= n - 1u, fxa_st(acc, o, FXP(wr), n))
+  do {
+    int32_t w = sat16(*acc++);
+    z[wr] = (int16_t)w;
+    *o++ += w;
+    wr = PDEC(wr);
+  } while (--n);
 }
 
 /* Size law (P1): s = Reverb feedback / 65535; krt = 0.114 + 0.686*s^2,
  * klp = 0.7226 + 0.1414*s (in-loop low-pass, about 4.5..7 kHz at 22.05 kHz):
  * Q15 krt = 3736 + G(G(c,c),22479), 1-klp = 9090 - G(c,4634). */
-static void plate_law(gc_core *c) {
-  uint32_t v = c->mramp[GC_MR_REVERB_FB].cur;
+static void plate_law(gc_core *c, uint32_t v) {
   if (v != c->fx.pkey) {
     c->fx.pkey = v;
     c->fx.pkrt = (uint16_t)(3736u + gc_Gu(gc_Gu(v, v), 22479u));
@@ -179,64 +283,107 @@ static void plate_law(gc_core *c) {
   }
 }
 
-/* One tank tick at 22.05 kHz; u is the decimated S15 input. Returns the
- * mono tank output del1 + del2 (Clouds' (wet_l + wet_r)/2, tank units). */
-static int32_t plate_tick(gc_core *c, int32_t u) {
-  int32_t acc, apout, w1, w2;
-  uint32_t krt = c->fx.pkrt, oml = c->fx.poml;
-  c->fx.pwp = (uint16_t)(c->fx.pwp ? c->fx.pwp - 1u : GC_FX_PLATE_WORDS - 1u);
-  /* Smear ap1 inside the loop: rewrite offset W from offset 6..41. */
-  st16(pw(c, AP1, GC_PLATE_SMEAR_W), pint(c, AP1, c->fx.poff1));
-  /* Diffuse through four allpasses. */
-  acc = pm(u, GIN);
-  acc = pap(c, AP1, acc, 0);
-  acc = pap(c, AP2, acc, 0);
-  acc = pap(c, AP3, acc, 0);
-  acc = pap(c, AP4, acc, 0);
-  apout = acc;
-  /* Loop, first half: modulated del2 read, damping, two allpasses, del1. */
-  acc = apout + pm(pint(c, DEL2, c->fx.poff2), krt);
-  c->fx.lp1 = acc - pm(acc - c->fx.lp1, oml);
-  acc = pap(c, DAP1A, c->fx.lp1, 1);
-  acc = pap(c, DAP1B, acc, 0);
-  w1 = sat16(acc);
-  st16(pw(c, DEL1, 0), w1);
-  /* Second half: del1, damping, two allpasses, del2. */
-  acc = apout + pm(prd(c, DEL1, plate_tail[DEL1], plate_age[DEL1]), krt);
-  c->fx.lp2 = acc - pm(acc - c->fx.lp2, oml);
-  acc = pap(c, DAP2A, c->fx.lp2, 0);
-  acc = pap(c, DAP2B, acc, 1);
-  w2 = sat16(acc);
-  st16(pw(c, DEL2, 0), w2);
-  if (c->fx.pcnt < 4095u) {
-    c->fx.pcnt++;
+/* n tank ticks at 22.05 kHz; u holds the decimated S15 inputs on entry, the
+ * mono tank outputs del1 + del2 after (Clouds' (wet_l + wet_r)/2, tank
+ * units). The tank's sections run one after the other over the block: every
+ * delay between them is longer than GC_SEG/2 ticks. */
+static void plate_ticks(gc_core *c, int32_t *u, const uint32_t *q1, const uint32_t *q2,
+                        unsigned n) {
+  gc_i16a *z = (gc_i16a *)(void *)(c->fx_pool + GC_FX_PLATE_OFF);
+  int32_t ap[GC_SEG / 2u + 1u], acc[GC_SEG / 2u + 1u], d2[GC_SEG / 2u + 1u];
+  uint32_t krt = c->fx.pkrt;
+  int32_t oml = (int32_t)c->fx.poml * 131072;
+  unsigned i;
+  c->fx.pwp = (uint16_t)PDEC(c->fx.pwp); /* the block's first write pointer */
+  for (i = 0; i < n; i++) {
+    ap[i] = pm(u[i], GIN);
+    u[i] = 0;
   }
-  return w1 + w2;
+#define RW(k) z, at_(c, k, plate_tail[k]), at_(c, k, 0u)
+  /* The modulated del2 read comes first: the lines follow each other in the
+   * ring, so a line's oldest words must be read before the next line's
+   * writes of this block reach them (ap1 follows del2). The sections below
+   * keep that order. */
+  GC_FAR(plate_mod)(d2, z, at_(c, DEL2, 0u), q2, n);
+  /* Diffuse through four allpasses, the first with the smear. */
+  GC_FAR(plate_ap1)(ap, z, at_(c, AP1, 0u), q1, n);
+  GC_FAR(plate_ap)(ap, RW(AP2), n);
+  GC_FAR(plate_ap)(ap, RW(AP3), n);
+  GC_FAR(plate_ap)(ap, RW(AP4), n);
+  /* Loop, first half: the del2 read, damping, two allpasses, del1. */
+  c->fx.lp1 = GC_FAR(plate_lpd)(acc, ap, d2, krt, oml, c->fx.lp1, n);
+  GC_FAR(plate_an)(acc, RW(DAP1A), n);
+  GC_FAR(plate_ap)(acc, RW(DAP1B), n);
+  GC_FAR(plate_st)(acc, u, z, at_(c, DEL1, 0u), n);
+  /* Second half: del1, damping, two allpasses, del2. */
+  c->fx.lp2 = GC_FAR(plate_lp)(acc, ap, z, at_(c, DEL1, plate_tail[DEL1]), krt, oml, c->fx.lp2, n);
+  GC_FAR(plate_ap)(acc, RW(DAP2A), n);
+  GC_FAR(plate_an)(acc, RW(DAP2B), n);
+  GC_FAR(plate_st)(acc, u, z, at_(c, DEL2, 0u), n);
+#undef RW
+  c->fx.pwp = (uint16_t)(c->fx.pwp >= n - 1u ? c->fx.pwp - (n - 1u)
+                                             : c->fx.pwp + GC_FX_PLATE_WORDS - (n - 1u));
+  c->fx.pcnt = (uint16_t)(c->fx.pcnt + n < 4095u ? c->fx.pcnt + n : 4095u);
 }
 
-/* 44.1-kHz wrapper: 11-tap halfband (3,0,-25,0,150,256,150,0,-25,0,3)/512
- * decimator in, tank on every second frame, the same halfband as the 2x
- * interpolator out (polyphase: on tick frames the even taps over the last
- * six tank outputs, between them the tank output two ticks old), then
- * S15 at Clouds' mono level (x4 tank units, GC_PLATE_GOUT/2^16). */
-static int32_t fx_plate(gc_core *c, int32_t in) {
-  const int16_t *d = c->fx.pdn;
-  const int32_t *t = c->fx.pup;
-  uint32_t i = c->fx.pdi = (uint8_t)((c->fx.pdi + 1u) & 15u), j;
-  int32_t y;
-  c->fx.pdn[i] = (int16_t)in;
-  if (c->fx.pp) {
-    int32_t u = 3 * (d[i] + d[(i - 10u) & 15u]) - 25 * (d[(i - 2u) & 15u] + d[(i - 8u) & 15u]) +
-                150 * (d[(i - 4u) & 15u] + d[(i - 6u) & 15u]) + 256 * d[(i - 5u) & 15u];
-    j = c->fx.pui = (uint8_t)((c->fx.pui + 1u) & 7u);
-    c->fx.pup[j] = plate_tick(c, gc_Rp2s(u, 9u));
-    y = gc_Rp2s(3 * (t[j] + t[(j - 5u) & 7u]) - 25 * (t[(j - 1u) & 7u] + t[(j - 4u) & 7u]) +
-                    150 * (t[(j - 2u) & 7u] + t[(j - 3u) & 7u]),
-                8u);
-  } else {
-    y = t[(c->fx.pui - 2u) & 7u];
+/* 11-tap halfband (3,0,-25,0,150,256,150,0,-25,0,3)/512: n outputs from
+ * every second position of x on. */
+GC_HOT static void plate_down(int32_t *u, const gc_i16a *x, unsigned n) {
+  GC_FX_ASM(1, fxa_down(u, (const int16_t *)(const void *)x, n))
+  do {
+    int32_t s = 3 * (x[0] + x[10]) - 25 * (x[2] + x[8]) + 150 * (x[4] + x[6]) + 256 * x[5];
+    *u++ = gc_Rp2s(s, 9u);
+    x += 2;
+  } while (--n);
+}
+/* o += S15 at Clouds' mono level (x4 tank units): R(y*GC_PLATE_GOUT, 2^16)
+ * = 2*y. Tick frames (tick = 1 first) take the even taps over the last six
+ * tank outputs, the frames between them the output two ticks old. t points
+ * at the newest output of the first frame. */
+GC_STATIC_ASSERT(GC_PLATE_GOUT == 131072);
+GC_HOT static void plate_up(int32_t *o, const int32_t *t, unsigned tick, unsigned n) {
+  GC_FX_ASM(1, fxa_up(o, t, tick, n))
+  do {
+    int32_t y;
+    if (tick) {
+      y = gc_Rp2s(3 * (t[0] + t[-5]) - 25 * (t[-1] + t[-4]) + 150 * (t[-2] + t[-3]), 8u);
+    } else {
+      y = t[-2];
+      t++;
+    }
+    tick ^= 1u;
+    *o++ += sat16(2 * y);
+  } while (--n);
+}
+
+/* n frames at 44.1 kHz: decimator in, ticks tank ticks (one on every second
+ * frame), the same halfband as the 2x interpolator out. pdn holds the last
+ * ten inputs, pup the last five tank outputs (oldest first). */
+static void fx_plate(gc_core *c, const int32_t *in, int32_t *out, const uint32_t *q1,
+                     const uint32_t *q2, unsigned ticks, unsigned n) {
+  gc_i16a x[10u + GC_SEG];
+  int32_t t[5u + GC_SEG / 2u + 1u];
+  unsigned i, tick = c->fx.pp;
+  for (i = 0; i < 10u; i++) {
+    x[i] = c->fx.pdn[i];
   }
-  return gc_S15(gc_Rp2((int64_t)y * GC_PLATE_GOUT, 16u));
+  for (i = 0; i < n; i++) {
+    x[10u + i] = (int16_t)(in ? in[i] : 0);
+  }
+  for (i = 0; i < 10u; i++) {
+    c->fx.pdn[i] = x[n + i];
+  }
+  for (i = 0; i < 5u; i++) {
+    t[i] = c->fx.pup[i];
+  }
+  if (ticks) {
+    GC_FAR(plate_down)(t + 5, x + (tick ^ 1u), ticks);
+    plate_ticks(c, t + 5, q1, q2, ticks);
+  }
+  for (i = 0; i < 5u; i++) {
+    c->fx.pup[i] = t[ticks + i];
+  }
+  GC_FAR(plate_up)(out, t + 4u + tick, tick, n);
 }
 
 #endif

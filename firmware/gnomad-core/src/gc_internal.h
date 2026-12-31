@@ -26,6 +26,28 @@
 #define GC_STATIC_ASSERT(cond) \
   typedef char GC_SA_CAT(gc_static_assert_, __LINE__)[(cond) ? 1 : -1]
 
+/* Signed right shift is arithmetic on every compiler this core is built with
+ * (host clang, arm-none-eabi clang, the firmware's pi32v2 clang): checked
+ * here at compile time, so floor(x/2^s) is written x >> s. */
+GC_STATIC_ASSERT((-1 >> 1) == -1);
+GC_STATIC_ASSERT((((int64_t)-3) >> 1) == -2);
+
+/* Block rendering: a segment is at most GC_SEG frames with no event inside.
+ * GC_HOT marks the leaf loops (no calls), GC_FAR(fn) their call: the firmware
+ * may place them in RAM (section attribute and far call); here both are plain. */
+#define GC_SEG 32u
+#if defined(__GNUC__) || defined(__clang__)
+#define GC_INLINE static inline __attribute__((always_inline))
+#else
+#define GC_INLINE static inline
+#endif
+#ifndef GC_HOT
+#define GC_HOT GC_NOINLINE
+#endif
+#ifndef GC_FAR
+#define GC_FAR(fn) (fn)
+#endif
+
 /* Engines implemented in this build. gc_query reports exactly this set as
  * engine_mask (SPEC/01:106 requires 31, all five engines), and the record
  * validator rejects any other engine byte with GC_E_FORMAT at offset 8. */
@@ -36,7 +58,7 @@
 /* ------------------------------------------------------------------------
  * Arithmetic primitives (SPEC/02 "Arithmetic primitives") */
 
-static inline uint64_t gc_mag64(int64_t n) {
+GC_INLINE uint64_t gc_mag64(int64_t n) {
   return n < 0 ? (uint64_t)0 - (uint64_t)n : (uint64_t)n;
 }
 
@@ -46,28 +68,82 @@ int64_t gc_R(int64_t n, uint64_t d);
 /* Exact 64-bit quotient/remainder without a runtime division helper. */
 uint64_t gc_udivmod64(uint64_t n, uint64_t d, uint64_t *rem);
 
-/* floor(v/2^s) for |v| < 2^62, 1 <= s <= 62, with unsigned shifts only:
- * bias v by 2^62 to a nonnegative value, shift, remove the shifted bias. */
-static inline int64_t gc_floor2(int64_t v, unsigned s) {
-  uint64_t u = (uint64_t)v + ((uint64_t)1 << 62);
-  return (int64_t)(u >> s) - ((int64_t)1 << (62u - s));
-}
+/* floor(v/2^s). */
+GC_INLINE int64_t gc_floor2(int64_t v, unsigned s) { return v >> s; }
 
 /* R(n, 2^s) for 1 <= s <= 61 and |n| < 2^61 (every caller is far below):
  * n >= 0: floor((n+h)/2^s); n < 0: -floor((|n|+h)/2^s) = floor((n+h-1)/2^s),
- * h = 2^(s-1). Exact (CORE-PERF: replaces the magnitude/negate form). */
-static inline int64_t gc_Rp2(int64_t n, unsigned s) {
-  return gc_floor2(n + ((int64_t)1 << (s - 1u)) - (n < 0 ? 1 : 0), s);
+ * h = 2^(s-1). Exact. */
+GC_INLINE int64_t gc_Rp2(int64_t n, unsigned s) {
+  return (n + ((int64_t)1 << (s - 1u)) + (n >> 63)) >> s;
 }
 
-/* The same for 32-bit operands, |n| < 2^30: bias 2^31 in uint32. */
-static inline int32_t gc_Rp2s(int32_t n, unsigned s) {
-  uint32_t u = (uint32_t)(n + (1 << (s - 1u)) - (n < 0 ? 1 : 0)) + 0x80000000u;
-  return (int32_t)(u >> s) - (int32_t)(0x80000000u >> s);
+/* The same for 32-bit operands, |n| < 2^30. */
+GC_INLINE int32_t gc_Rp2s(int32_t n, unsigned s) {
+  return (n + (1 << (s - 1u)) + (n >> 31)) >> s;
+}
+
+/* R(a*b, 2^32) for b >= 0: the high word of a*b + 2^31 - (a < 0). A product
+ * of a value scaled by 2^k carries the same rounding for R(a*b, 2^(32-k)),
+ * because a multiple of 2^k never lies strictly between the two constants. */
+GC_INLINE int32_t gc_mulr(int32_t a, int32_t b) {
+  return (int32_t)(((int64_t)a * b + (int64_t)(uint32_t)(0x80000000u + (uint32_t)(a >> 31))) >> 32);
+}
+/* Little-endian 16-bit lines and PCM read as words (byte access elsewhere). */
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define GC_LE_HOST 1
+typedef int16_t __attribute__((may_alias)) gc_i16a;
+#else
+#define GC_LE_HOST 0
+typedef int16_t gc_i16a;
+#endif
+GC_INLINE uint32_t gc_clz(uint32_t x) { /* x != 0 */
+#if defined(__GNUC__) || defined(__clang__)
+  return (uint32_t)__builtin_clz(x);
+#else
+  uint32_t n = 0;
+  while (!(x & 0x80000000u)) {
+    x <<= 1;
+    n++;
+  }
+  return n;
+#endif
+}
+GC_INLINE int32_t gc_shl(int32_t a, unsigned s) { return (int32_t)((uint32_t)a << s); }
+
+/* a + R((b-a)*f, 2^16), 0 <= f < 2^16, a and b S16 (line and PCM taps). */
+GC_INLINE int32_t gc_lerp16(int32_t a, int32_t b, uint32_t f) {
+  return a + gc_mulr(gc_shl(b - a, 15u), (int32_t)(f << 1));
+}
+
+/* G(x,g) = R(x*g,65535) for S16 x: R never ties (65535 is odd), so one
+ * formula serves both signs and stays in 32 bits. Checked for every x, g. */
+GC_INLINE int32_t gc_G15(int32_t x, uint32_t g) {
+  int32_t m = x * (int32_t)g;
+  return (m + (m >> 16) + 32768) >> 16;
+}
+/* |x| < 2^32: with P = |x|*g*65537, |x|*g/65535 = P/(2^32-1) =
+ * (P + P/2^32 + ...)/2^32; what is dropped is below 2^-31, and |x|*g/65535
+ * never lies closer than 2^-17 to a half (65535 is odd). gg = gc_g32(g). */
+GC_INLINE uint32_t gc_g32(uint32_t g) { return g * 65537u; }
+GC_INLINE uint32_t gc_Gw(uint32_t ax, uint32_t gg) {
+  uint64_t p = (uint64_t)ax * gg + 0x7fffffffu;
+  return (uint32_t)((p + (p >> 32)) >> 32);
 }
 
 static inline int32_t gc_S15(int64_t x) {
   return x > 32767 ? 32767 : (x < -32768 ? -32768 : (int32_t)x);
+}
+/* S15 of an int32: one instruction on the FM-1's processor. */
+GC_INLINE int32_t gc_S15i(int32_t x) {
+#if defined(__PI32V2__) && !defined(GC_C_ONLY)
+  int32_t y;
+  __asm__("%0 = sat16(%1) (s)" : "=r"(y) : "r"(x));
+  return y;
+#else
+  x = x > 32767 ? 32767 : x;
+  return x < -32768 ? -32768 : x;
+#endif
 }
 
 /* S18 with internal-saturation telemetry (SPEC/20 `saturations`). */
@@ -249,7 +325,7 @@ static inline int32_t gc_M(int32_t a, int32_t b) {
 }
 
 /* S18 of an int32 expression (no 64-bit compare), with telemetry. */
-static inline int32_t gc_S18i(int32_t x, uint32_t *sat) {
+GC_INLINE int32_t gc_S18i(int32_t x, uint32_t *sat) {
   if (x > 262143) {
     (*sat)++;
     return 262143;
@@ -324,25 +400,18 @@ static inline uint32_t gc_rd32(const uint8_t *p) {
  * The table is nondecreasing, so the interpolation delta is nonnegative.
  * Inline form for the hottest loops; gc_sin32 (prims.c) is the same code. */
 extern const int16_t gc_qsin[257];
-/* |sin32(p)| (the magnitude before the quadrant 2/3 sign). */
-static inline uint32_t gc_sinmag(uint32_t p) {
-  uint32_t local = p & 0x3fffffffu;
-  if (p & 0x40000000u) {
-    local = 0x40000000u - local;
-  }
-  if (local == 0x40000000u) {
-    return 32767u;
-  } else {
-    uint32_t i = local >> 22;
-    uint32_t u = local & 0x3fffffu;
-    uint32_t a = (uint32_t)gc_qsin[i];
-    uint32_t d = (uint32_t)gc_qsin[i + 1u] - a;
-    return a + ((d * u + 0x200000u) >> 22);
-  }
+/* |sin32(p)| (the magnitude before the quadrant 2/3 sign). In the mirrored
+ * quadrants 2^30-x = ~x + 1 (30 bits), so the interval offset takes the +1. */
+GC_INLINE uint32_t gc_sinmag(uint32_t p) {
+  uint32_t m = (uint32_t)((int32_t)(p << 1) >> 31);
+  uint32_t l = (p ^ m) & 0x3fffffffu;
+  const int16_t *t = &gc_qsin[l >> 22];
+  uint32_t a = (uint32_t)t[0], d = (uint32_t)t[1] - a;
+  return a + ((d * ((l & 0x3fffffu) - m) + 0x200000u) >> 22);
 }
-static inline int32_t gc_sin32i(uint32_t p) {
-  int32_t mag = (int32_t)gc_sinmag(p);
-  return (p & 0x80000000u) ? -mag : mag;
+GC_INLINE int32_t gc_sin32i(uint32_t p) {
+  int32_t s = (int32_t)p >> 31;
+  return ((int32_t)gc_sinmag(p) ^ s) - s;
 }
 
 /* prims.c */
@@ -457,21 +526,6 @@ static inline int gc_ktick(gc_voice_head *h) {
 #endif
 }
 
-#if GC_KRATE == 1
-typedef struct {
-  uint32_t ph1, ph2, phs, lfo;
-  gc_env env;
-  int32_t svf[2];     /* low, band */
-  int32_t cF;         /* SVF frequency coefficient for cHz (exact cache) */
-  uint32_t blfo;      /* bank (bits 0..7) | LFO increment R(P21*2^32,4410000)
-                         < 2^21 (bits 8..31), both fixed per note */
-  uint16_t cHz;       /* integer cutoff of cF */
-  uint16_t kcut;      /* P18 of the cutoff key; 0 = empty (P18 >= 20) */
-  int16_t kfc;        /* envelope/Bright cents of the cutoff key */
-  uint16_t spare;
-} gc_va_state;
-#define GC_VA_BANK(s) ((uint8_t)((s)->blfo & 0xffu))
-#else
 /* Control-rate VA: increments, pulse width and the cutoff coefficient are
  * held from the last control tick (the LFO increment is recomputed there). */
 typedef struct {
@@ -483,8 +537,6 @@ typedef struct {
   uint16_t width;     /* pulse width raw from the last tick */
   uint8_t bank, spare;
 } gc_va_state;
-#define GC_VA_BANK(s) ((s)->bank)
-#endif
 
 /* Drums (SPEC/12 revision 2.0). The voice models are ported from MIT-licensed
  * open-source eurorack drum code (see src/drum_blocks.h, PROVENANCE.md). A
@@ -561,6 +613,9 @@ typedef struct {
   uint8_t vs;     /* velocity sensitivity 0..3 */
   uint8_t car;    /* 1 if an audible carrier in this note's G6 route */
   uint8_t t0, t1; /* modulation targets (route out-degree <= 2); 6, 7 = none */
+  uint8_t in;     /* the operators that modulate it, a | b << 3; 7 = none */
+  uint8_t spare;
+  uint16_t glev;  /* the Level word in gain, valid when its bit of steady is set */
 } gc_fm_op;
 
 typedef struct {
@@ -575,6 +630,7 @@ typedef struct {
   int16_t jkey;      /* Jk of the cached jm; -1 = empty (live edits) */
   uint8_t alg, ncar, fb_op, carr;
   int16_t blk[GC_FM_BLOCK]; /* the block rendered at the last FM tick */
+  uint8_t steady; /* bit j: op[j].gain follows from its level, glev and jm */
 } gc_fm_state;
 
 /* Gnome Voice state (SPEC/13 revision 2, CHANGES-1.1.7): envelope,
@@ -678,7 +734,7 @@ enum { GC_MS_CUTOFF = 0, GC_MS_RES, GC_MS_ECHO_TIME, GC_MS_CHORUS_RATE,
 /* Effect scalars (SPEC/20: indices, filter states, counters and phases
  * live in the ordinary arena; audio lines live in the 64-KiB pool).
  * SPEC/CHANGES-1.2.1-fx: SPACE is the plate (P1), WOBBLE's chorus the
- * ensemble (P2); clears are lazy (X1) and quiet processors skip (X2). */
+ * ensemble (P2); quiet processors skip (X2). */
 typedef struct {
   /* -- phases and control-rate values: kept by PANIC (reset zeroes) -- */
   uint32_t clfo, clfo2;  /* ensemble slow (Chorus rate) and fast LFO phases */
@@ -695,28 +751,25 @@ typedef struct {
   uint32_t ezero, czero, rzero; /* consecutive zero-input frames */
   int32_t eerr;                 /* echo encoder error-feedback residual */
   int32_t lp1, lp2;             /* plate in-loop low-pass states */
-  int32_t pup[8];               /* plate tank outputs, ring at pui */
-  int16_t pdn[16];              /* plate decimator input ring at pdi */
+  int32_t pup[5];               /* the last five plate tank outputs */
+  int16_t pdn[10];              /* the last ten plate inputs */
   uint16_t ew, eold, enew;      /* echo write index, old/new taps */
   uint16_t cw;                  /* chorus write index */
   uint16_t pwp;                 /* plate ring write pointer */
-  /* Lazy clears (X1): writes (plate: ticks) since the processor's last
-   * clear, saturating at its longest delay. A read of a slot older than
-   * that count returns zero, so a clear is O(1) and never zeroes the pool
-   * on the audio path. */
+  /* Writes (plate: ticks) since the processor's last clear, saturating at
+   * its longest delay: 0 = its line holds zeros only. */
   uint16_t ecnt, ccnt, pcnt;
   uint8_t ek, eclr, cclr, rclr; /* echo fade step (64 = settled), cleared */
   /* Quiet (X2): the processor's audio state is logically all zero (init,
    * reset, PANIC, a silence clear) and stays so while its input is zero,
    * so its recurrence is skipped; any nonzero input clears the flag. */
   uint8_t eq, cq, rq;
-  uint8_t pdi, pui;
 } gc_fx_state;
 GC_STATIC_ASSERT(sizeof(gc_fx_state) <= GC_FX_SCALAR_BYTES);
 
 struct gc_core {
   uint32_t magic, seed, serial;
-  uint8_t rendered, dirty_patch, dirty_kit;
+  uint8_t rendered, spare1[2];
   /* Ramps that may still move, set where ramps start or jump: bit t (0..3)
    * for track t's ramps (and its tctl copy), bit 4 for the master ramps. */
   uint8_t ramp_busy;
@@ -736,6 +789,9 @@ struct gc_core {
   int32_t mF, mQ;      /* master SVF coefficients for cutoff/res keys mkc/mkr */
   uint16_t mkc, mkr;   /* mkc 0 = empty (cutoff is 20..8000) */
   int64_t dc_y; /* DC blocker output history with 16 fractional bits */
+  /* The bound records with the parameter edits since. Their CRC field is the
+   * bound record's: no call hands them out, so an edit does not reseal it (a
+   * nibble CRC over 128 to 416 bytes for each edited track of a block). */
   uint8_t patch[GC_TRACKS][GC_PATCH_BYTES];
   uint8_t kit[GC_TRACKS][GC_KIT_BYTES];
   gc_fx_state fx;
@@ -769,18 +825,91 @@ void gc_ramp_set(gc_ramp *r, uint16_t target);
 void gc_ramp_jump(gc_ramp *r, uint16_t value);
 uint32_t gc_voices_active(const gc_core *c);
 
-/* mixer.c: one output frame (events of this frame already executed). */
+/* Controls of one voice over a segment: Level, Bright, Wobble, Echo, Space,
+ * Chorus. Control i at frame k is c[i][k * st]: st 0 = constant (no ramp
+ * moving, or the frozen snapshot of a detached voice), 1 = one per frame. */
+typedef struct {
+  const uint16_t *c[6];
+  unsigned st;
+} gc_ctl;
+GC_INLINE gc_ctl gc_ctl_at(const gc_ctl *q, unsigned k) {
+  gc_ctl r;
+  unsigned i;
+  for (i = 0; i < 6u; i++) {
+    r.c[i] = q->c[i] + k * q->st;
+  }
+  r.st = q->st;
+  return r;
+}
+
+/* Frames up to the voice's next control tick, at most n; *tick: this frame
+ * is one. Every engine renders one such stretch at a time. */
+#define GC_SUB (GC_KRATE < 32 ? GC_KRATE : 32)
+GC_INLINE unsigned gc_kspan(gc_voice_head *h, unsigned n, int *tick) {
+#if GC_KRATE == 1
+  (void)h;
+  (void)n;
+  *tick = 1;
+  return 1u;
+#else
+  unsigned k = h->kt, m = GC_KRATE - k;
+  *tick = k == 0u;
+  m = m < n ? m : n;
+  h->kt = (uint8_t)((k + m) & (GC_KRATE - 1u));
+  return m;
+#endif
+}
+
+/* prims.c: shared block loops. */
+/* n envelope levels to o; returns how many (fewer than n when the release
+ * completes: its last level is included and the stage is then IDLE). */
+unsigned gc_env_run(gc_env *e, const uint16_t *p, uint16_t *o, unsigned n);
+/* n outputs of the shared SVF; y (not x) receives low, or S18(3*low). */
+void gc_svf_block(int32_t *st, const int32_t *x, int32_t *y, int32_t f, int32_t q,
+                  unsigned n, int tr3, uint32_t *sat);
+/* y = S15(G(G(G(y,env),vel),level)) for S18 y. */
+void gc_amp_block(int32_t *y, const uint16_t *env, uint32_t vel, const uint16_t *lev,
+                  unsigned st, unsigned n);
+/* Band-limited table of 2^bits points read at phases p, p+inc, ... */
+void gc_tab_block(int32_t *o, const int16_t *t, unsigned bits, uint32_t p, uint32_t inc,
+                  unsigned n);
+/* o += G(sin32(phase),g) (g < 65536) and o = sin32(phase). */
+void gc_sin_block(int32_t *o, uint32_t p, uint32_t inc, unsigned n);
+/* o[k] = the next n noise draws; o == 0: draw them only. */
+void gc_noise_block(int32_t *o, uint32_t *rng, unsigned n);
+/* a += G(b,g) for S16 b. */
+void gc_addg_block(int32_t *a, const int32_t *b, uint32_t g, unsigned n);
+/* a += G(b-a,g) for S16 a, b (L(a,b,g,65535)). */
+void gc_blend_block(int32_t *a, const int32_t *b, uint32_t g, unsigned n);
+
+/* mixer.c: n <= GC_SEG output frames (events of the first already executed,
+ * none inside). gc_mix_frame is the one-frame form the tests drive. */
+void gc_mix_block(gc_core *c, int16_t *out, unsigned n, uint32_t *sat, uint32_t *clips);
+#ifdef GC_HOST_TEST
 int16_t gc_mix_frame(gc_core *c, uint32_t *sat, uint32_t *clips);
+#endif
 void gc_master_clear(gc_core *c);
 /* Soft output ceiling of SPEC/20 (odd, monotone, |y| <= 29204). */
 int32_t gc_ceiling(int32_t x, uint32_t *clips);
 
+/* Master ramps over a segment, as gc_ctl: ramp i at frame k is m[i][k * st]. */
+typedef struct {
+  const uint16_t *m[GC_MR_RAMPS];
+  unsigned st;
+} gc_mctl;
+/* fx.c: n <= GC_SEG frames of the three processors, S15 send buses in (0 =
+ * all zero), echo+chorus+reverb out. Returns 0 when out is all zero because
+ * every processor is quiet. gc_fx_process is the one-frame form. */
+int gc_fx_block(gc_core *c, const int32_t *echo_in, const int32_t *space_in,
+                const int32_t *chorus_in, int32_t *out, unsigned n, const gc_mctl *mc);
 /* fx.c: companded echo, chorus, FDN reverb (SPEC/20). */
 void gc_fx_reset(gc_core *c);  /* init/reset: clear audio and phases */
 void gc_fx_panic(gc_core *c);  /* PANIC 255: clear audio, keep LFO phase */
 void gc_fx_settle(gc_core *c); /* echo taps = current time, no fade */
+#ifdef GC_HOST_TEST
 int32_t gc_fx_process(gc_core *c, int32_t echo_in, int32_t space_in,
                       int32_t chorus_in, uint32_t *sat);
+#endif
 uint8_t gc_echo_encode(int32_t x);
 int32_t gc_echo_decode(uint8_t b);
 
@@ -797,7 +926,27 @@ void gc_va_note_on(gc_core *c, gc_voice *v);
 void gc_va_note_off(gc_voice *v);
 void gc_va_tune_edit(gc_voice *v, uint16_t raw_tune);
 uint16_t gc_va_amp(const gc_voice *v);
-int32_t gc_va_render(gc_voice *v, const uint16_t *ctl, uint32_t *sat);
+/* n frames to y; returns the frames rendered (fewer when the voice ends:
+ * its flags are then 0 and its last frame is included). */
+unsigned gc_va_block(gc_voice *v, const gc_ctl *q, int32_t *y, unsigned n, uint32_t *sat);
+#ifdef GC_HOST_TEST
+int32_t gc_va_render(gc_voice *v, const uint16_t *ctl, uint32_t *sat); /* one frame */
+#endif
+#ifdef GC_HOST_TEST
+/* The one-frame form of an engine's block renderer, for the unit tests. */
+#define GC_ONE_FRAME(name)                                                      \
+  int32_t gc_##name##_render(gc_voice *v, const uint16_t *ctl, uint32_t *sat) { \
+    gc_ctl q;                                                                   \
+    int32_t y = 0;                                                              \
+    unsigned i;                                                                 \
+    for (i = 0; i < 6u; i++) {                                                  \
+      q.c[i] = ctl + i;                                                         \
+    }                                                                           \
+    q.st = 0;                                                                   \
+    (void)gc_##name##_block(v, &q, &y, 1u, sat);                                \
+    return y;                                                                   \
+  }
+#endif
 /* VA saw banks, shared with the Gnome excitation (charged to VA). */
 uint8_t gc_saw_bank(uint8_t key, int32_t cents);
 int32_t gc_saw_at(uint8_t bank, uint32_t phase);
@@ -805,7 +954,12 @@ int32_t gc_saw_at(uint8_t bank, uint32_t phase);
 int gc_drums_param_range(unsigned pid, int32_t *lo, int32_t *hi, int *sgn);
 void gc_drums_note_on(gc_core *c, gc_voice *v, const uint8_t *pad24);
 uint16_t gc_drums_amp(const gc_voice *v);
-int32_t gc_drums_render(gc_voice *v, const uint16_t *ctl, uint32_t *sat);
+/* n frames to y; returns the frames rendered (fewer when the voice ends:
+ * its flags are then 0 and its last frame is included). */
+unsigned gc_drums_block(gc_voice *v, const gc_ctl *q, int32_t *y, unsigned n, uint32_t *sat);
+#ifdef GC_HOST_TEST
+int32_t gc_drums_render(gc_voice *v, const uint16_t *ctl, uint32_t *sat); /* one frame */
+#endif
 /* send = min(65535, R(pad_send*macro, 16384)) (SPEC/01, SPEC/12); the
  * product is nonnegative and below 2^32. */
 static inline uint16_t gc_drums_send(const gc_voice *v, unsigned which,
@@ -821,7 +975,12 @@ int gc_fm_word_ok(unsigned pid, int32_t value); /* subfield domains */
 void gc_fm_note_on(gc_core *c, gc_voice *v);
 void gc_fm_note_off(gc_voice *v);
 uint16_t gc_fm_amp(const gc_voice *v);
-int32_t gc_fm_render(gc_voice *v, const uint16_t *ctl, uint32_t *sat);
+/* n frames to y; returns the frames rendered (fewer when the voice ends:
+ * its flags are then 0 and its last frame is included). */
+unsigned gc_fm_block(gc_voice *v, const gc_ctl *q, int32_t *y, unsigned n, uint32_t *sat);
+#ifdef GC_HOST_TEST
+int32_t gc_fm_render(gc_voice *v, const uint16_t *ctl, uint32_t *sat); /* one frame */
+#endif
 void gc_fm_live(gc_voice *v, unsigned pid); /* refresh caches after a live edit */
 
 /* Gnome Voice engine 3 (SPEC/13). */
@@ -832,7 +991,12 @@ void gc_gnome_note_off(gc_voice *v);
 void gc_gnome_tune_edit(gc_voice *v, uint16_t raw_tune);
 void gc_gnome_live(gc_voice *v, unsigned pid); /* after a live word edit */
 uint16_t gc_gnome_amp(const gc_voice *v);
-int32_t gc_gnome_render(gc_voice *v, const uint16_t *ctl, uint32_t *sat);
+/* n frames to y; returns the frames rendered (fewer when the voice ends:
+ * its flags are then 0 and its last frame is included). */
+unsigned gc_gnome_block(gc_voice *v, const gc_ctl *q, int32_t *y, unsigned n, uint32_t *sat);
+#ifdef GC_HOST_TEST
+int32_t gc_gnome_render(gc_voice *v, const uint16_t *ctl, uint32_t *sat); /* one frame */
+#endif
 void gc_gnome_coeffs(uint32_t vowel, int32_t size, int32_t *a, int32_t *d,
                      int32_t *b);
 uint32_t gc_gnome_shift(uint32_t hz, int32_t size); /* clamp 200..6000 Hz */
@@ -848,7 +1012,12 @@ int gc_sample_param_live(unsigned pid);
 void gc_sample_note_on(gc_core *c, gc_voice *v);
 void gc_sample_note_off(gc_voice *v);
 uint16_t gc_sample_amp(const gc_voice *v);
-int32_t gc_sample_render(gc_voice *v, const uint16_t *ctl, uint32_t *sat);
+/* n frames to y; returns the frames rendered (fewer when the voice ends:
+ * its flags are then 0 and its last frame is included). */
+unsigned gc_sample_block(gc_voice *v, const gc_ctl *q, int32_t *y, unsigned n, uint32_t *sat);
+#ifdef GC_HOST_TEST
+int32_t gc_sample_render(gc_voice *v, const uint16_t *ctl, uint32_t *sat); /* one frame */
+#endif
 gc_status gc_sample_group_check(const gc_core *c, const gc_event *ev,
                                 uint16_t first, uint16_t last, uint32_t *index,
                                 uint32_t *detail);

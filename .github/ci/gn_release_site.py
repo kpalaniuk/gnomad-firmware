@@ -23,6 +23,9 @@ import os
 import shutil
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools"))
+import gn_build  # noqa: E402
+
 BLOCKS, BLK, KEEP = 20, 0x30, 0x2F
 PREVIEW_BASE = "https://firmware.invalid/gnomad/"
 
@@ -75,8 +78,8 @@ def main(tag, package, source, licences, out):
 
     raw = open(package, "rb").read()
     product = product_of(raw)
-    if product != "FM-1_900":
-        sys.exit(f"gn_release_site: the package says {product!r}, not FM-1_900")
+    if product != gn_build.identity():
+        sys.exit(f"gn_release_site: the package says {product!r}, not {gn_build.identity()}")
 
     os.makedirs(out, exist_ok=True)
     pkg_name, src_name = f"{tag}.fwsc", os.path.basename(source)

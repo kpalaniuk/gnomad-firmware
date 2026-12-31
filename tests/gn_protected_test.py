@@ -10,7 +10,7 @@ a byte flipped anywhere else (a sweep over both files), a byte inside an approve
 a newline added, an approved line moved, the USB strings in the loader's branch, round G's USB line (upstream's
 manufacturer), a byte of the manufacturer, and a byte in a file with no approved line all fail. Then usb.c's
 string descriptors as compiled (cc, CC to override): the app (felucca.c's lines before usb.c, then usb.c's)
-sends "Gnomad" and "Gnomad Synth V1"; the update loader (loader.c's #define) the same bytes as upstream's
+sends "Gnomad" and "Gnomad Synth V2"; the update loader (loader.c's #define) the same bytes as upstream's
 usb.c gives it, "Hügelton Instruments" and "Felucca Update"; usb.c without felucca.c's lines (upstream's host
 tests include it so) builds, its manufacturer upstream's."""
 import os
@@ -143,6 +143,12 @@ def main(rev):
     g = list(ul)
     g[k] = ROUND_G
     expect("usb.c: round G's line (the product only, upstream's manufacturer)", USB, up[USB], b"\n".join(g), False)
+    # V2: the names of V1, one digit off, no longer pass
+    for what, path, a, b in (("the splash SYNTH V1", MAIN, b'"SYNTH V2"', b'"SYNTH V1"'),
+                             ("the product Gnomad Synth V1", USB, b"'V', 0, '2', 0}", b"'V', 0, '1', 0}")):
+        m = head[path].replace(a, b, 1)
+        assert m != head[path], what
+        expect(f"{path.split('/')[-1]}: {what}", path, up[path], m, False)
     for name, a, b in (("a byte of the manufacturer (Gnomae)", b"'d', 0}, STR2", b"'e', 0}, STR2"),
                        ("the manufacturer's length byte (14 -> 16)", b"STR1[] = {14,", b"STR1[] = {16,"),
                        ("the pop of STR1 left out", b'_Pragma("pop_macro(\\"STR1\\")") ', b""),
@@ -197,15 +203,15 @@ def main(rev):
     app_up = strings(b"", up[USB])
     app_plain = strings(b"", head[USB])
     for name, got, want in (
-            ("the app sends manufacturer \"Gnomad\", product \"Gnomad Synth V1\" (felucca.c, then usb.c)",
-             app and tuple(map(text, app)), ("Gnomad", "Gnomad Synth V1")),
+            ("the app sends manufacturer \"Gnomad\", product \"Gnomad Synth V2\" (felucca.c, then usb.c)",
+             app and tuple(map(text, app)), ("Gnomad", "Gnomad Synth V2")),
             ("the loader's strings are upstream's bytes", ldr, ldr_up),
             ("the loader sends \"H\u00fcgelton Instruments\", \"Felucca Update\"",
              ldr and tuple(map(text, ldr)), ("H\u00fcgelton Instruments", "Felucca Update")),
             ("upstream's app sent \"H\u00fcgelton Instruments\", \"Felucca\" (what changed)",
              app_up and tuple(map(text, app_up)), ("H\u00fcgelton Instruments", "Felucca")),
             ("usb.c without felucca.c's lines (upstream's host tests) builds: manufacturer upstream's",
-             app_plain and tuple(map(text, app_plain)), ("H\u00fcgelton Instruments", "Gnomad Synth V1")),
+             app_plain and tuple(map(text, app_plain)), ("H\u00fcgelton Instruments", "Gnomad Synth V2")),
             ("felucca.c's lines before usb.c are the ones FORK.md names",
              pre.count(b"\n"), 4)):
         good = got == want

@@ -34,7 +34,7 @@
 // classes became static inline C functions with new names; coefficients are
 // computed per hit for 44.1 kHz (no upstream lookup table is copied; the
 // cutoff and damping laws are evaluated by the engine); signed right shifts
-// are written as floor divisions (dr_asr) so the arithmetic is defined C99;
+// are arithmetic (asserted in gc_internal.h) and written dr_asr;
 // the pulse delay counters are replaced by comparisons with the hit age; for
 // noise/metal inputs the filter's f*hp product is split so it cannot leave
 // int32 (dr_svf_w).
@@ -44,6 +44,10 @@
 
 #include "gc_internal.h"
 
+#ifndef GC_DRUMS_ASM /* a loop's assembly twin (src/drum_pi32.h) where there is one */
+#define GC_DRUMS_ASM(x)
+#endif
+
 /* Note-on helpers stay out of line: the firmware's target cost counts every
  * instruction of the engine's functions, so one copy beats six inlined. */
 #if defined(__GNUC__) || defined(__clang__)
@@ -52,73 +56,68 @@
 #define DR_NOINLINE
 #endif
 
-/* floor(x / 2^s): the arithmetic right shift of the upstream code, written
- * without an implementation-defined signed shift (compiles to one ASR). */
-static inline int32_t dr_asr(int32_t x, unsigned s) {
-  return x >= 0 ? (int32_t)((uint32_t)x >> s) : -(int32_t)(~(uint32_t)x >> s) - 1;
-}
+/* floor(x / 2^s): the arithmetic right shift of the upstream code. */
+GC_INLINE int32_t dr_asr(int32_t x, unsigned s) { return x >> s; }
 
 /* CLIP of the upstream code: [-32767, 32767]. */
-static inline int32_t dr_clip(int32_t x) {
+GC_INLINE int32_t dr_clip(int32_t x) {
   return x < -32767 ? -32767 : (x > 32767 ? 32767 : x);
 }
 
 /* One step of the upstream two-pole state-variable filter (Svf::Process):
  * notch = in - bp*damp; lp += f*bp; hp = notch - lp; bp += f*hp (Q15, both
  * states clipped). Returns the high-pass output; band and low pass are in
- * the state. f and damp are passed in so callers can modulate them. Used
- * where f*hp provably fits int32 (the pinged bodies: small f). */
-static inline int32_t dr_svf(gc_dr_svf *s, int32_t in, int32_t f, int32_t damp) {
-  int32_t notch = in - dr_asr(s->bp * damp, 15);
-  int32_t lp = dr_clip(s->lp + dr_asr(f * s->bp, 15));
-  int32_t hp = notch - lp;
-  s->lp = lp;
-  s->bp = dr_clip(s->bp + dr_asr(f * hp, 15));
-  return hp;
-}
-
-/* The same step for noise and metal inputs at high cutoffs, where f*hp can
- * leave int32 (upstream's product would overflow): floor(f*hp/2^15) is
- * formed as f*floor(hp/2^15) + floor(f*(hp mod 2^15)/2^15), exact for any
- * hp, equal to the upstream value whenever that fits. */
-static inline int32_t dr_svf_w(gc_dr_svf *s, int32_t in, int32_t f, int32_t damp) {
-  int32_t notch = in - dr_asr(s->bp * damp, 15);
-  int32_t lp = dr_clip(s->lp + dr_asr(f * s->bp, 15));
-  int32_t hp = notch - lp;
-  s->lp = lp;
-  s->bp = dr_clip(s->bp + f * dr_asr(hp, 15) + dr_asr(f * (hp & 0x7fff), 15));
+ * lp and bp. f and damp are passed in so callers can modulate them. The
+ * product f*hp is formed in 64 bits (upstream's would overflow for noise and
+ * metal inputs at high cutoffs; equal to it whenever that fits):
+ * floor(f*hp/2^15) = floor((f*2^16)*(hp*2)/2^32), f < 2^15, |hp| < 2^19. */
+GC_INLINE int32_t dr_svf(int32_t *lp, int32_t *bp, int32_t in, int32_t f, int32_t damp) {
+  int32_t b = *bp, hp;
+  *lp = dr_clip(*lp + dr_asr(f * b, 15));
+  hp = in - dr_asr(b * damp, 15) - *lp;
+  *bp = dr_clip(b + (int32_t)(((int64_t)(f * 65536) * (hp * 2)) >> 32));
   return hp;
 }
 
 /* The upstream filter's "punch": while the low-pass state is loud it raises
  * the frequency (a pitch sweep that follows the level) and the damping (a
  * faster initial decay). punch is the squared amount (0..255). */
-static inline int32_t dr_svf_punch_bp(gc_dr_svf *s, int32_t in, int32_t f, int32_t punch) {
-  int32_t ps = s->lp > 4096 ? s->lp : 2048; /* >= 2048: plain shifts */
-  (void)dr_svf(s, in, f + (int32_t)(((uint32_t)ps >> 4) * (uint32_t)punch >> 9),
-               s->damp + (int32_t)((uint32_t)(ps - 2048) >> 3));
-  return s->bp;
+GC_INLINE void dr_svf_punch(int32_t *lp, int32_t *bp, int32_t in, int32_t f, int32_t damp,
+                            int32_t punch) {
+  uint32_t ps = *lp > 4096 ? (uint32_t)*lp : 2048u;
+  (void)dr_svf(lp, bp, in, f + (int32_t)((ps >> 4) * (uint32_t)punch >> 9),
+               damp + (int32_t)((ps - 2048u) >> 3));
 }
 
 /* Excitation::Process with the level added on the trigger sample:
  * state = state * decay / 4096 (decay Q12, state >= 0). */
-static inline int32_t dr_exc(int32_t state, int32_t decay) {
+GC_INLINE int32_t dr_exc(int32_t state, int32_t decay) {
   return dr_asr(state * decay, 12);
 }
 
 /* The six square oscillators of the metallic source (HighHat::Process):
- * the sum of their sign bits, scaled by 4096 (0..24576). */
-static inline int32_t dr_metal(uint32_t *ph, const uint32_t *inc) {
-  uint32_t n;
-  ph[0] += inc[0];
-  ph[1] += inc[1];
-  ph[2] += inc[2];
-  ph[3] += inc[3];
-  ph[4] += inc[4];
-  ph[5] += inc[5];
-  n = (ph[0] >> 31) + (ph[1] >> 31) + (ph[2] >> 31) + (ph[3] >> 31) + (ph[4] >> 31) +
-      (ph[5] >> 31);
-  return (int32_t)(n << 12);
+ * n sums of their sign bits, scaled by 4096 (0..24576). */
+GC_HOT static void dr_metal(int32_t *o, uint32_t *ph, const uint32_t *inc, unsigned n) {
+  uint32_t a = ph[0], b = ph[1], c = ph[2], d = ph[3], e = ph[4], f = ph[5];
+  GC_DRUMS_ASM(dra_metal(o, ph, inc, n); return;)
+  do {
+    uint32_t k;
+    a += inc[0];
+    b += inc[1];
+    c += inc[2];
+    k = (a >> 31) + (b >> 31) + (c >> 31);
+    d += inc[3];
+    e += inc[4];
+    f += inc[5];
+    k += (d >> 31) + (e >> 31) + (f >> 31);
+    *o++ = (int32_t)(k << 12);
+  } while (--n);
+  ph[0] = a;
+  ph[1] = b;
+  ph[2] = c;
+  ph[3] = d;
+  ph[4] = e;
+  ph[5] = f;
 }
 
 #endif /* GC_DRUM_BLOCKS_H */

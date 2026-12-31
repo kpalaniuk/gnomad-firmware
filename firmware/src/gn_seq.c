@@ -181,7 +181,11 @@ static const char *gn_seq_when_word(uint32_t c)
 /* SELECT: the next page, a detent a page, round: HOME SOUND GROOVES LOOP STEPS MIX (spec 1, S-3; round FLOW-1: SONG
  * hidden until it is real). Step entry (SEQ's third page) sits where STEPS does. HOME, SEQ and GLO still go where they
  * went */
+#if GN_KIDS_WILD
+static const uint8_t GN_RING[] = {GP_HOME, GP_PLAY, GP_WILD, GP_GROOVES, GP_LOOP, GP_STEPS, GP_MIX};   /* (gn_wild.c) */
+#else
 static const uint8_t GN_RING[] = {GP_HOME, GP_PLAY, GP_GROOVES, GP_LOOP, GP_STEPS, GP_MIX};
+#endif
 #define GN_NRING NELEM(GN_RING)
 static uint32_t gn_ring_of(uint32_t page)
 {

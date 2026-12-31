@@ -395,8 +395,6 @@ static void core_setup(gc_core *c, uint32_t seed) {
   c->seed = seed ? seed : GC_DEFAULT_SEED;
   c->serial = 0;
   c->rendered = 0;
-  c->dirty_patch = 0;
-  c->dirty_kit = 0;
   c->ramp_busy = GC_RAMPS_ALL; /* conservative: the first frame rescans all */
   c->mkc = 0;       /* master SVF coefficient cache empty */
   c->frame = 0;
@@ -532,8 +530,6 @@ gc_status gc_bind_track(gc_core *c, uint8_t track, const gc_patch *patch,
   if (kit) {
     gc_copy(c->kit[track], kit->bytes, GC_KIT_BYTES);
   }
-  c->dirty_patch &= (uint8_t)~(1u << track);
-  c->dirty_kit &= (uint8_t)~(1u << track);
   track_controls_from_patch(c, track);
   return rep_core(c, report, GC_OK, GC_NONE, GC_NONE, 0u);
 }
@@ -762,7 +758,6 @@ static gc_status render_common(gc_core *c, int16_t *out, uint16_t frames,
   uint32_t index = GC_NONE, detail = 0, sat = 0, clips = 0;
   gc_status st;
   uint16_t n, ei = 0;
-  unsigned t;
   if (!core_ok(c)) {
     return fail(report, GC_E_ARGUMENT, 0u);
   }
@@ -786,24 +781,18 @@ static gc_status render_common(gc_core *c, int16_t *out, uint16_t frames,
     gc_zero(out, (uint32_t)frames * 2u); /* silence, no state advance */
     return rep_core(c, report, st, index, GC_NONE, detail);
   }
-  for (n = 0; n < frames; n++) {
+  for (n = 0; n < frames;) { /* segments: up to the next event, GC_SEG at most */
+    uint16_t m;
     while (ei < count && events[ei].offset == n) {
       exec_event(c, &events[ei]);
       ei++;
     }
-    out[n] = gc_mix_frame(c, &sat, &clips);
-    c->frame++;
+    m = (uint16_t)((ei < count ? events[ei].offset : frames) - n);
+    m = m > GC_SEG ? (uint16_t)GC_SEG : m;
+    gc_mix_block(c, out + n, m, &sat, &clips);
+    c->frame += m;
+    n = (uint16_t)(n + m);
   }
-  for (t = 0; t < GC_TRACKS; t++) {
-    if (c->dirty_patch & (1u << t)) {
-      gc_record_seal(c->patch[t], GC_PATCH_BYTES);
-    }
-    if (c->dirty_kit & (1u << t)) {
-      gc_record_seal(c->kit[t], GC_KIT_BYTES);
-    }
-  }
-  c->dirty_patch = 0;
-  c->dirty_kit = 0;
   c->rendered = 1;
   sat_add(&c->last.saturations, sat);
   sat_add(&c->last.clips, clips);

@@ -1,34 +1,37 @@
-# Installing Gnomad on an FM-1 (no app needed)
+# Installing Gnomad 2.0
 
-You need an M-VAVE FM-1, a USB data cable and a computer with Python 3. Installing takes about a minute.
+This part is for a grown-up. You need an M-VAVE FM-1, a USB data cable and a computer with Python 3. Setting up Python takes a
+few minutes, once. The install itself takes about a minute.
 
-**Installing custom firmware is at your own risk.** Before you start, read "Going back" below, so you know
-what's proven and what isn't.
+**Installing custom firmware is at your own risk.** Read "What has been tested" and "Going back" before you start.
 
 ## What has been tested
 
-| | Status |
+| | |
 |---|---|
-| Installing with `tools/fm1_install.py` on a **Mac** | **Proven** many times, on a real FM-1, across every Gnomad build so far, including installing an older build back over a newer one. |
-| `fm1_install.py` on **Linux** or **Windows** | **Not tested by us.** It's the same Python script and the same MIDI library, so it should work. Please tell us if it does or doesn't. |
-| Going back to **M-VAVE's stock firmware** | **Not proven on real hardware yet.** See the warning below. |
-| Going back to **Felucca** | **Not tested by us.** |
+| Runs on | One FM-1 with the newer memory chip (UC25HQ80). The older chip is supported in the code. We haven't run 2.0 on one. |
+| Installing from a **Mac** | Done several times with test builds of 2.0, over an earlier Gnomad. |
+| Installing from **Linux** or **Windows** | Not tested by us. It's the same Python script. |
+| Going to **M-VAVE's V15** and back | **Not done with 2.0 yet.** See "Going back". |
+| Going to **Felucca** and back | Not tested by us. |
+
+**If your FM-1 runs an older Gnomad and SAVE always says NOT SAVED**, it has the newer memory chip and the normal install
+can't reach it. Read [issue 5](https://github.com/kpalaniuk/gnomad-firmware/issues/5) first.
 
 ## 1. Get the files
 
-- The package `gnomad-v1-115e11e.fwsc` comes from this repository's **Releases** page. Check its SHA-256 against
-  the release's `SHA256SUMS`:
-  `8bab81bb3cf3a197a7f9c7a4b07ae962a45a2ae90b85bd88ae267fc2a707d052`
-  ```
-  shasum -a 256 gnomad-v1-115e11e.fwsc          # macOS / Linux
-  certutil -hashfile gnomad-v1-115e11e.fwsc SHA256   # Windows
-  ```
-- The installer is [`tools/fm1_install.py`](tools/fm1_install.py) in this repository. It's Felucca's
-  command-line installer, GPL-3.0, © Leo Kuroshita / Hügelton Instruments, unchanged.
+1. From this repository's [Releases](https://github.com/kpalaniuk/gnomad-firmware/releases), download `gnomad-2.0.fwsc` and
+   `gnomad-2.0-source.tar.gz`. The installer is in the source.
+2. Check the first file against `SHA256SUMS` on the same page:
+   ```
+   shasum -a 256 gnomad-2.0.fwsc              # macOS, Linux
+   certutil -hashfile gnomad-2.0.fwsc SHA256  # Windows
+   ```
+3. Unpack the source, open a terminal in its folder, and put `gnomad-2.0.fwsc` there too.
 
 ## 2. Set up Python (once)
 
-macOS / Linux:
+macOS and Linux:
 ```
 python3 -m venv ~/gnomad-venv
 source ~/gnomad-venv/bin/activate
@@ -38,117 +41,68 @@ pip install mido python-rtmidi
 Windows (PowerShell):
 ```
 py -3 -m venv $HOME\gnomad-venv
-$HOME\gnomad-venv\Scripts\Activate.ps1
+& $HOME\gnomad-venv\Scripts\Activate.ps1
 pip install mido python-rtmidi
 ```
 
-On Linux, `python-rtmidi` may first need ALSA's development package (for example `libasound2-dev`) if pip has
-to build it.
+On Linux, `python-rtmidi` may need ALSA's development package first (for example `libasound2-dev`).
 
 ## 3. Check the synth is seen
 
-Connect the FM-1 by USB, switch it on, and close every other app that might be using it (DAWs, editors,
-the Gnomad app). Then run:
+Connect the FM-1 by USB, switch it on, and close every app that might be using it, such as a DAW or an editor page. Then:
 
 ```
-python3 tools/fm1_install.py --info
+python3 tools/gn_install.py --info
 ```
 
-It prints the FM-1's identity and the port it found, for example `FM-1_015  [running]  port: ...` on stock
-firmware (`FM-1_900` once Gnomad is on it). If it says the FM-1 wasn't found, it also lists the MIDI inputs it
-can see. Then:
+It prints what is on the synth, for example `FM-1_015  [running]  port: FM-1` for M-VAVE's own firmware. Gnomad V1 says
+`FM-1_900` and Gnomad 2.0 says `FM-1_466623`.
 
-- Check the cable. A charge-only cable won't work.
-- **If the FM-1 already runs Gnomad**, add `--port Gnomad`. Gnomad's USB port is named "Gnomad Synth V1", and
-  by default the script only looks for ports whose names contain FM-1, Felucca, OTA, composite, sinco or
-  usb-midi. `--port NAME` picks the port that has NAME in its name.
+If it says the FM-1 wasn't found, try another cable first. Some only charge.
 
 ## 4. Install
 
 ```
-python3 tools/fm1_install.py gnomad-v1-115e11e.fwsc
+python3 tools/gn_install.py gnomad-2.0.fwsc
 ```
 
-The script asks `Install? ... [y/N]`. Type `y`. **Don't unplug the FM-1 while it writes.** The script starts
-the update, the FM-1 switches to its update loader, the package is written, the FM-1 restarts, and the
-script ends with `done: the FM-1 runs FM-1_900`.
+It asks `Install? ... [y/N]`. Type `y`. **Don't unplug the FM-1 while it writes, and keep the computer awake and unlocked.**
+Partway through, the FM-1 restarts as a USB device called "Felucca Update". A Mac may ask whether to allow it, and a locked Mac
+may hold it back until you unlock it.
 
-To install over an earlier Gnomad build, add `--port Gnomad`:
-```
-python3 tools/fm1_install.py --port Gnomad gnomad-v1-115e11e.fwsc
-```
+It ends with `done: the FM-1 runs FM-1_466623`. The splash says SYNTH V2, and the creature is waiting for you.
 
-These are all the options the script has (from its own `--help`):
+**If it stops halfway**, plug the FM-1 in again and run the same command. The synth stays in update mode until the install is
+finished, so nothing is lost by trying again.
 
-| Option | What it does |
-|---|---|
-| `PACKAGE.fwsc` | the package to install |
-| `--info` | print the identity of the connected FM-1 and stop |
-| `--port NAME` | use the MIDI port whose name contains NAME |
-| `--yes` | don't ask for confirmation |
-| `--force` | install a package that has no Felucca loader marker (you don't need this for Gnomad) |
+Songs you saved with Gnomad V1 should still be there. One built in V1's Advanced mode may say MADE ON ANOTHER GRID on the loop
+pages.
 
-If an install is cut off (for example the cable came out), plug back in and run the same command again. The
-script sees that the FM-1 is still in update mode and finishes the write.
+`gn_install.py` is Felucca's `fm1_install.py` with Gnomad's USB name added. The options are the same: `--port NAME` picks a MIDI
+port by part of its name, and `--yes` skips the question.
 
-Exit codes: 0 done; 1 cancelled or another error; 2 bad arguments or package; 3 FM-1 not found; 4 connection
-lost; 5 timeout; 6 wrong model, or a different identity after the install.
+## Going back
 
-## Can I use Felucca's web installer instead?
+**This erases your songs, sounds and settings.** The script doesn't back them up, and M-VAVE's firmware can't open them.
 
-**No, not for Gnomad.** We read the code of Felucca 1.0.1's web installer, which is in this tree at
-`web/index_pkg.html` and `web/fm1ota.js`. It installs only the Felucca package it was built with, and its file
-picker accepts only the unmodified official M-VAVE V15 file. It has no way to load a different `.fwsc`.
-We haven't checked later versions of Felucca's page.
+### To M-VAVE's own firmware (V15)
 
-Felucca's `BUILDING.md` describes a local copy of the page made for your own package
-(`web/make_site.py`, served from `localhost`). We haven't tested that with Gnomad.
+**We haven't done this with 2.0 yet.** With Gnomad V1 we have done it once: the install stopped partway, and running the same
+command again finished it.
 
----
-
-## Going back: to M-VAVE's stock firmware, or to Felucca
-
-> **⚠ Warning: going back to stock has NOT been proven on real hardware yet.** Installing Gnomad with
-> `fm1_install.py` is proven. Going *from* Gnomad back to M-VAVE's V15 is a different step, and nobody has
-> done it on a real FM-1 yet. A test on a spare FM-1 is planned. Until it's done, treat the steps below as
-> what we expect to work from reading the code, not as a guarantee. If you aren't comfortable with that
-> risk, wait for the test result. It will be posted in this repository.
-
-**Before you go back:** going back erases what Gnomad saved on the FM-1, which means your songs, the 32 user
-sounds, the 4 projects, the 3 sample slots and your settings. `fm1_install.py` does not back them up.
-M-VAVE's firmware can't open Gnomad or Felucca music anyway.
-
-### Back to M-VAVE stock (V15)
-
-1. Download the official `FM-1.fwsc` (V15) from M-VAVE: <https://www.m-vave.com/download>. We can't include
-   it here, because it's M-VAVE's copyrighted file.
-2. Check it. The installer accepts the stock file only if it is the **unmodified** V15 file, with this SHA-256:
+1. Download `FM-1.fwsc` (V15) from M-VAVE: <https://www.m-vave.com/download>. It's their file, so we can't include it.
+2. Check that its SHA-256 is this one. The installer refuses any other file, V16 too:
    `db1642b2b6fa5c2cccb11ffd13878068bb28601678d3644049f99dc40e7edb8a`
-3. With the FM-1 running Gnomad:
-   ```
-   python3 tools/fm1_install.py --port Gnomad FM-1.fwsc
-   ```
-   This is the way back that Felucca's installer itself supports: "the official V15 file: back to the stock
-   firmware", from the script's own help. It's allowed without `--force` because the file matches the
-   official SHA-256.
+3. `python3 tools/gn_install.py FM-1.fwsc`
 
-Felucca's web page also has a "Return to official V15" button, and it makes a full backup first. But from its
-code, it only looks for ports named FM-1, Felucca, OTA and similar, and Gnomad's port is "Gnomad Synth V1",
-so we expect it **not to find** an FM-1 that runs Gnomad. Not tested. M-VAVE's own updater app: not tested
-with Gnomad.
+### To Felucca
 
-### Back to Felucca
-
-Download `felucca-1.0.1.fwsc` from [Felucca's releases](https://github.com/hugelton/Felucca/releases) and run:
-```
-python3 tools/fm1_install.py --port Gnomad felucca-1.0.1.fwsc
-```
-This is the same script and the same kind of package as a Gnomad install. **Not tested by us.**
+Not tested by us. Download `felucca-1.0.1.fwsc` from
+[Felucca's releases](https://github.com/hugelton/Felucca/releases) and run
+`python3 tools/gn_install.py felucca-1.0.1.fwsc`.
 
 ### If the FM-1 won't start at all
 
-Felucca's update loader is what writes every Gnomad install, and Gnomad doesn't change it. If a build can't
-start, Felucca's boot guard sends the FM-1 to its built-in update mode after two failed starts within 30
-seconds. From there, recovery needs [FM-1-transporter](https://github.com/kurogedelic/FM-1-transporter) by
-Leo Kuroshita, which uses a small extra board. That's Felucca's documented recovery path (see
-[BUILDING.md](BUILDING.md)). We haven't needed it, and we haven't tested it.
+After two failed starts within 30 seconds it should go to its built-in update mode. From there you need
+[FM-1-transporter](https://github.com/kurogedelic/FM-1-transporter) by Leo Kuroshita, which uses a small extra board. See
+[BUILDING.md](BUILDING.md).

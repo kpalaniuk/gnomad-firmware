@@ -64,16 +64,31 @@ static int voice_releasing(const gc_voice *v) {
   return 1;
 }
 
-static unsigned choose_slot(const gc_core *c, uint8_t track, int *stolen) {
-  unsigned i, best = GC_VOICES;
-  int same = 0, best_rel = 0;
+/* GC_GNOME_VOICES (a host's build option, not in the profile): at most that many
+ * Gnome voices sound at once, releasing ones too. A Gnome note over it takes the
+ * slot of a Gnome voice, chosen as below; every other note is as without it. */
+#ifndef GC_GNOME_VOICES
+#define GC_GNOME_VOICES GC_VOICES
+#endif
+
+static unsigned choose_slot(const gc_core *c, uint8_t track, int gnome,
+                            int *stolen) {
+  unsigned i, best = GC_VOICES, sung = 0;
+  int same = 0, best_rel = 0, only;
   uint16_t best_amp = 0;
   *stolen = 0;
   for (i = 0; i < GC_VOICES; i++) {
-    if (!(c->voice[i].h.flags & GC_VF_ACTIVE)) {
-      return i;
-    }
-    if (c->voice[i].h.track == track) {
+    const gc_voice_head *h = &c->voice[i].h;
+    sung += (h->flags & GC_VF_ACTIVE) && h->engine == GC_GNOME;
+  }
+  only = gnome && GC_GNOME_VOICES < GC_VOICES && sung >= GC_GNOME_VOICES;
+  for (i = 0; i < GC_VOICES; i++) {
+    const gc_voice_head *h = &c->voice[i].h;
+    if (!(h->flags & GC_VF_ACTIVE)) {
+      if (!only) {
+        return i;
+      }
+    } else if (h->track == track && (!only || h->engine == GC_GNOME)) {
       same = 1;
     }
   }
@@ -83,6 +98,9 @@ static unsigned choose_slot(const gc_core *c, uint8_t track, int *stolen) {
     int rel = voice_releasing(v);
     uint16_t amp;
     if (same && v->h.track != track) {
+      continue;
+    }
+    if (only && (!(v->h.flags & GC_VF_ACTIVE) || v->h.engine != GC_GNOME)) {
       continue;
     }
     amp = rel ? gc_voice_gain(v) : 0u;
@@ -190,7 +208,7 @@ void gc_ev_note_on(gc_core *c, uint8_t track, uint32_t id, uint8_t key,
       }
     }
   }
-  slot = choose_slot(c, track, &stolen);
+  slot = choose_slot(c, track, engine == GC_GNOME, &stolen);
   v = &c->voice[slot];
   if (stolen) {
     sat_inc(&c->last.steals);
@@ -308,11 +326,9 @@ void gc_ev_parameter(gc_core *c, uint8_t track, uint16_t pid, int32_t value) {
     } else {
       gc_wr16(p, (uint16_t)(value & 0xffff));
     }
-    c->dirty_kit |= (uint8_t)(1u << track);
     return; /* kit edits affect future hits only */
   }
   gc_wr16(c->patch[track] + GC_PATCH_P(pid), (uint16_t)(value & 0xffff));
-  c->dirty_patch |= (uint8_t)(1u << track);
   if (pid == 0u) {
     gc_ramp_set(&c->tramp[track][GC_TR_LEVEL], (uint16_t)value);
     c->ramp_busy |= (uint8_t)(1u << track);

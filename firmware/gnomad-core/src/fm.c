@@ -20,14 +20,6 @@
  *   GC_FM_MOD_K  = Rreal(2^32/(2*pi)), certified like every table entry. */
 #define FM_MOD_K ((int64_t)GC_FM_MOD_K)
 
-/* Exact R(sum, ncar) for |sum| within six S15 carriers; ncar in 1..6. */
-static int32_t fm_carr_mean(int32_t sum, uint32_t carr_mul) {
-  if (carr_mul == 0u) {
-    return (int32_t)sum;
-  }
-  return (int32_t)gc_Rp2((int64_t)sum * carr_mul, 32u);
-}
-
 /* Template defaults (SPEC/11): pitch codes 256,512,256,768,256,256; fine 0. */
 static const uint16_t fm_def_pitch[6] = {256u, 512u, 256u, 768u, 256u, 256u};
 static const uint16_t fm_def_level[6] = {32768u, 49152u, 32768u, 49152u, 16384u,
@@ -158,9 +150,8 @@ static uint32_t fm_stage_n(uint8_t key, uint8_t rs, uint32_t ms) {
  * Log-domain envelopes (msfa Env stepping law), Q24 gains, pitch and index
  * are evaluated once per FM tick; the operators then run one block of
  * GC_FM_BLOCK = 16 samples (msfa LG_N = 4; the same in every GC_KRATE
- * profile) with msfa's per-sample linear gain ramp (FmOpKernel), sample-major
- * over the six operators in A..F order. The block is held in the voice and
- * returned one sample per gc_fm_render call. */
+ * profile) with msfa's per-sample linear gain ramp (FmOpKernel), op-major
+ * over the six operators in A..F order. The block is held in the voice. */
 #define FM_LGN GC_FM_LGN
 #define FM_N GC_FM_BLOCK
 #define FM_FULL ((int32_t)14 << 24)  /* msfa: gain = Exp2(level - 14*2^24) */
@@ -292,22 +283,6 @@ static void fm_enter_release(gc_voice *v, unsigned j) {
            GC_ENV_RELEASE);
 }
 
-/* One envelope tick (msfa Env::getsample) and the stage transition when the
- * target is reached (msfa advance(ix_+1)). */
-static void fm_env_tick(gc_voice *v, unsigned j) {
-  gc_fm_op *o = &v->u.fm.op[j];
-  uint8_t st = o->stage;
-  if (st == GC_ENV_ATTACK || st == GC_ENV_DECAY || st == GC_ENV_RELEASE) {
-    if (msfa_env_step(&o->level, o->target, o->einc, o->rising)) {
-      if (st == GC_ENV_ATTACK) {
-        fm_enter_decay(v, j);
-      } else {
-        o->stage = (uint8_t)(st == GC_ENV_DECAY ? GC_ENV_SUSTAIN : GC_ENV_IDLE);
-      }
-    }
-  }
-}
-
 /* Exact increment cache (SPEC/02 X, SPEC/11 inc_j) on Tune+vib cents; the
  * kernel phase is msfa Q24, so increments are kept as floor(inc32/256). */
 static void fm_pitch(gc_voice *v, int32_t cents) {
@@ -331,6 +306,7 @@ static void fm_index(gc_voice *v, int32_t Jk) {
   uint32_t jv = (uint32_t)gc_Gs(Jk, s->vel_v);
   unsigned j;
   s->jkey = (int16_t)Jk;
+  s->steady = 0; /* every gain is due again */
   for (j = 0; j < 6u; j++) {
     uint32_t vs = (uint32_t)(v->p[fm_op_base(j) + 3u] >> 14) & 3u;
     uint32_t jj = (uint32_t)gc_Gs((int32_t)jv, s->vtab[vs]);
@@ -364,6 +340,12 @@ void gc_fm_note_on(gc_core *c, gc_voice *v) {
     gc_fm_op *o = &s->op[j];
     unsigned k, n = 0;
     o->car = (uint8_t)((s->carr >> j) & 1u);
+    o->in = 7u << 3 | 7u;
+    for (k = 0; k < j; k++) {
+      if (fm_in[6u * s->alg + j] & (1u << k)) {
+        o->in = (uint8_t)((o->in & 7u) << 3 | k);
+      }
+    }
     o->t0 = 6u; /* unused targets accumulate into sinks acc[6], acc[7] */
     o->t1 = 7u;
     for (k = j + 1u; k < 6u; k++) {
@@ -445,95 +427,168 @@ void gc_fm_live(gc_voice *v, unsigned pid) {
   }
 }
 
-/* One control tick: pitch/index caches, envelopes, gains, then the block. */
-static void fm_block(gc_voice *v, const uint16_t *ctl) {
-  gc_fm_state *s = &v->u.fm;
-  const uint16_t *p = v->p;
-  int32_t g[6], dg[6];
-  uint8_t on = 0;
+/* The block: one envelope tick per operator (msfa Env::getsample), its gain,
+ * the six operators, the carrier mean. Returns the operators whose attack has
+ * reached its target (their decay is entered by the caller). A leaf: it runs
+ * from RAM in the firmware, so it calls nothing.
+ *
+ * msfa Dx7Note::compute: gain[0]=gain[1]; level=env.getsample();
+ * gain[1]=Exp2(level-14*2^24). Then our Level (live) and, for a modulator,
+ * the edge index; FmCore skips an operator below kLevelThresh at both block
+ * ends. An operator that rests (sustain, idle) keeps the gain it has. */
+GC_HOT static unsigned fm_render(gc_fm_state *s, const uint16_t *p, int first) {
+  int32_t out[6][FM_N], *dst = out[0];
+  const int32_t *car[6];
+  const uint16_t *lv = p + 19; /* fm_op_base(j) + 1 = 19 + 5*j */
+  gc_fm_op *o = s->op;
+  uint32_t steady = s->steady, m, on = 0, fb = 1u << s->fb_op;
+  unsigned ended = 0, k, nc = 0;
   uint64_t fbm;
-  unsigned j, k;
-  int first = s->pkey == INT32_MIN; /* the note's first block */
-  {
-    int32_t lfo = gc_sin32(s->lfo);
-    int32_t cents = gc_s16(p[10]) + gc_Rwk(30u, ctl[2], lfo); /* Tune+vib */
-    int32_t J = gc_clampi(
-        gc_Rp2s((int32_t)p[14] * (131072 + 3 * ((int32_t)ctl[1] - 32768)), 17u), 0,
-        2048);
-    int32_t Jk = gc_clampi(J + s->key_j, 0, 2048);
-    if (cents != s->pkey) {
-      fm_pitch(v, cents);
-    }
-    if (Jk != s->jkey) {
-      fm_index(v, Jk);
-    }
-    s->lfo += (uint32_t)FM_N * s->lfo_inc;
-  }
-  for (j = 0; j < 6u; j++) {
-    gc_fm_op *o = &s->op[j];
-    /* msfa Dx7Note::compute: gain[0]=gain[1]; level=env.getsample();
-     * gain[1]=Exp2(level-14*2^24). Then our Level (live) and, for a
-     * modulator, the edge index; FmCore skips an operator below
-     * kLevelThresh at both block ends. */
-    int32_t g2;
-    fm_env_tick(v, j);
-    g2 = (int32_t)gc_Gm((uint32_t)msfa_exp2_lookup(o->level - FM_FULL),
-                        p[fm_op_base(j) + 1u]);
-    if (o->t0 != 6u) {
-      g2 = (int32_t)(((uint64_t)(uint32_t)g2 * o->jm) >> 24);
-    }
-    if (first) {
-      o->gain = g2; /* C2b: no ramp from zero at note-on (a 0-ms attack
-                       strikes at full gain; sample 0 is sin(0)=0) */
-    }
-    g[j] = o->gain;
-    dg[j] = msfa_dgain(o->gain, g2, FM_LGN);
-    if (o->gain >= FM_THRESH || g2 >= FM_THRESH) {
-      on |= (uint8_t)(1u << j);
-    }
-    o->gain = g2;
-  }
   {
     /* Feedback multiplier (Q32): P13/65535 for a modulating FB operator
      * (its output already carries Jj); times jm for a carrier. */
-    uint64_t f = ((uint64_t)p[13] * 65537u) >> 16; /* Q16, 65535 -> 65536 */
-    const gc_fm_op *o = &s->op[s->fb_op];
-    fbm = o->t0 != 6u ? f << 16 : (f * o->jm) >> 8;
+    uint32_t f = p[13]; /* floor(P13*65537/2^16) */
+    const gc_fm_op *of = &s->op[s->fb_op];
+    fbm = of->t0 != 6u ? (uint64_t)f << 16 : ((uint64_t)f * of->jm) >> 8;
   }
-  for (k = 0; k < (unsigned)FM_N; k++) {
-    /* Q24 carrier sum -> S15: R(sum,512), then the carrier mean R(.,ncar). */
-    int32_t csum = fm_ops_sample(s, g, dg, on, fbm);
-    s->blk[k] = (int16_t)gc_S15(fm_carr_mean(gc_Rp2s(csum, 9u), s->carr_mul));
+  for (m = 1u; m < 64u; m <<= 1, o++, lv += 5, dst += FM_N) {
+    uint32_t lev = *lv, ph = o->phase, inc = o->inc;
+    unsigned st = o->stage;
+    int32_t g1 = o->gain, g2 = g1, d = 0;
+    o->phase = ph + (uint32_t)FM_N * inc; /* a skipped operator still advances */
+    if (st == GC_ENV_ATTACK || st == GC_ENV_DECAY || st == GC_ENV_RELEASE) {
+      int32_t l = o->level - o->einc;
+      if (!o->rising && l > o->target) {
+        o->level = l; /* msfa_env_step on its way down */
+      } else if (msfa_env_step(&o->level, o->target, o->einc, o->rising)) {
+        if (st == GC_ENV_ATTACK) {
+          ended |= m;
+        } else { /* msfa advance(ix_+1) */
+          o->stage = (uint8_t)(st == GC_ENV_DECAY ? GC_ENV_SUSTAIN : GC_ENV_IDLE);
+        }
+      }
+      steady &= ~m;
+    }
+    if (!(steady & m) || lev != o->glev) {
+      steady |= m;
+      o->glev = (uint16_t)lev;
+      g2 = FM_KERNEL(gain)(o->level - FM_FULL, lev);
+      if (o->t0 != 6u) {
+        g2 = (int32_t)(((uint64_t)(uint32_t)g2 * o->jm) >> 24);
+      }
+      if (first) {
+        g1 = g2; /* C2b: no ramp from zero at note-on (a 0-ms attack
+                    strikes at full gain; sample 0 is sin(0)=0) */
+      }
+      o->gain = g2;
+      d = msfa_dgain(g1, g2, FM_LGN); /* equal gains: (0 + N/2) / N = 0 */
+    }
+    if (g1 < FM_THRESH && g2 < FM_THRESH) {
+      continue; /* msfa FmCore kLevelThresh */
+    }
+    fm_op(s, o, out, dst, ph, inc, g1, d, on, fb & m, fbm);
+    on |= m;
+    if (o->car) {
+      car[nc++] = dst;
+    }
+  }
+  s->steady = (uint8_t)steady;
+  if (nc == 0u) {
+    for (k = 0; k < (unsigned)FM_N; k++) {
+      s->blk[k] = 0;
+    }
+    return ended;
+  }
+  FM_KERNEL(blk)(s->blk, car, nc, s->ncar);
+  return ended;
+}
+
+/* One control tick: pitch/index caches, then the block. */
+static void fm_block(gc_voice *v, uint32_t bright, uint32_t wobble) {
+  gc_fm_state *s = &v->u.fm;
+  const uint16_t *p = v->p;
+  unsigned j, ended;
+  int32_t cents = gc_s16(p[10]); /* Tune+vib */
+  int32_t J = gc_clampi(
+      gc_Rp2s((int32_t)p[14] * (131072 + 3 * ((int32_t)bright - 32768)), 17u), 0, 2048);
+  int32_t Jk = gc_clampi(J + s->key_j, 0, 2048);
+  int first = s->pkey == INT32_MIN; /* the note's first block */
+  if (wobble) {
+    cents += gc_Rwk(30u, wobble, gc_sin32(s->lfo));
+  }
+  if (cents != s->pkey) {
+    fm_pitch(v, cents);
+  }
+  if (Jk != s->jkey) {
+    fm_index(v, Jk);
+  }
+  s->lfo += (uint32_t)FM_N * s->lfo_inc;
+  ended = GC_FAR(fm_render)(s, p, first);
+  for (j = 0; ended; j++, ended >>= 1) {
+    if (ended & 1u) {
+      fm_enter_decay(v, j);
+    }
   }
 }
 
-int32_t gc_fm_render(gc_voice *v, const uint16_t *ctl, uint32_t *sat) {
-  gc_fm_state *s = &v->u.fm;
-  unsigned k = (unsigned)v->h.kt; /* 0 at note-on */
-  int32_t y;
-  uint32_t m;
-  (void)sat;
-  v->h.kt = (uint8_t)((k + 1u) & (FM_N - 1u));
-  if (k == 0u) {
-    unsigned j;
-    uint8_t idle = 1;
-    for (j = 0; j < 6u; j++) {
-      if (s->op[j].car) {
-        idle &= (uint8_t)(s->op[j].stage == GC_ENV_IDLE);
-      }
-    }
-    if (idle) {
-      v->h.flags = 0; /* every carrier envelope finished: free the slot */
-      return 0;
-    }
-    fm_block(v, ctl);
+/* Velocity gain then Level per sample (S16 in, S16 out). */
+GC_HOT static void fm_out(int32_t *y, const int16_t *b, uint32_t vel, const uint16_t *lev,
+                          unsigned st, unsigned n) {
+#if defined(__PI32V2__) && !defined(GC_C_ONLY)
+  if (st == 0u && n == FM_N) {
+    fma_out(y, b, vel, *lev);
+    return;
   }
-  /* Velocity gain then Level per sample (|blk| <= 32768: magnitude form). */
-  y = s->blk[k];
-  m = gc_Gu(gc_Gu(y < 0 ? (uint32_t)0 - (uint32_t)y : (uint32_t)y, v->h.vel_gain),
-            ctl[0]);
-  return y < 0 ? -(int32_t)m : (int32_t)m;
+#endif
+  while (n >= 4u) {
+    y[0] = gc_G15(gc_G15(b[0], vel), *lev);
+    lev += st;
+    y[1] = gc_G15(gc_G15(b[1], vel), *lev);
+    lev += st;
+    y[2] = gc_G15(gc_G15(b[2], vel), *lev);
+    lev += st;
+    y[3] = gc_G15(gc_G15(b[3], vel), *lev);
+    lev += st;
+    y += 4;
+    b += 4;
+    n -= 4u;
+  }
+  while (n) {
+    *y++ = gc_G15(gc_G15(*b++, vel), *lev);
+    lev += st;
+    n--;
+  }
 }
+
+unsigned gc_fm_block(gc_voice *v, const gc_ctl *q, int32_t *y, unsigned n, uint32_t *sat) {
+  gc_fm_state *s = &v->u.fm;
+  unsigned at = 0;
+  (void)sat;
+  while (at < n) {
+    unsigned k = v->h.kt, m = FM_N - k, st = q->st; /* kt is 0 at note-on */
+    if (k == 0u) {
+      unsigned j = 0, c = s->carr;
+      while (c && (!(c & 1u) || s->op[j].stage == GC_ENV_IDLE)) {
+        c >>= 1;
+        j++;
+      }
+      if (c == 0u) {
+        v->h.flags = 0; /* every carrier envelope finished: free the slot */
+        y[at] = 0;
+        return at + 1u;
+      }
+      fm_block(v, q->c[1][at * st], q->c[2][at * st]);
+    }
+    m = m < n - at ? m : n - at;
+    v->h.kt = (uint8_t)((k + m) & (FM_N - 1u));
+    GC_FAR(fm_out)(y + at, s->blk + k, v->h.vel_gain, q->c[0] + at * st, st, m);
+    at += m;
+  }
+  return n;
+}
+#ifdef GC_HOST_TEST
+GC_ONE_FRAME(fm)
+#endif
 
 void gc_default_fm_patch(uint8_t *b) {
   unsigned j;

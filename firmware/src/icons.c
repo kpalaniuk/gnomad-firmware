@@ -9,6 +9,12 @@
 #define FELUCCA_ICONS 1
 #endif
 #define ICON_CELL 12
+#if FELUCCA_GN && GN_KIDS         /* Gnomad (FORK.md), V2 for kids: only the cells its MENU, calibration and REC mark draw */
+#define AI12_DATA AK12_DATA       /* (tools/gen_aa_icons.py, KIDS): 14.7 KB less. An icon that is not in that list draws */
+#define AI12_IDX AK12_IDX         /* nothing here: a page that wants another adds it there */
+#define AI16_DATA AK16_DATA
+#define AI16_IDX AK16_IDX
+#endif
 
 /* the circled numeral of track k (filled: the selected one), 12 or 16 px: tracks have no colours */
 static uint32_t trk_icon(uint32_t k, int filled) { return (filled ? ICON_X_TRK1 : ICON_X_TRK1_O) + k % NTRK; }

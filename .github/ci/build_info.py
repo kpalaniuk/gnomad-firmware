@@ -7,7 +7,7 @@
 Fails unless the options an install depends on are what the update needs: FELUCCA_OTA 1 (the update
 entry), FELUCCA_OTA_DRYRUN 0 (an update commits: a dry run stages, asks "success" and undoes),
 FELUCCA_OTA_RAMONLY 0 (the update record also goes to flash, so an interrupted install resumes at the next
-power-on), FELUCCA_FLASH 1, the identity FM-1_900, and the name <GN_NAME> <milestone> <commit> (GN_VERSION,
+power-on), FELUCCA_FLASH 1, the identity GN_FM1_ID, and the name <GN_NAME> <milestone> <commit> (GN_VERSION,
 which the workflow's Names step makes). The values are the ones the image was compiled with: no FELUCCA_* variable may be set (build.py
 passes only those, so it passed none), and JieLi's clang preprocesses firmware/src/felucca.c with build.py's
 include paths and FELUCCA_ID, printing the macros the one compilation unit ends with (FELUCCA_OTA_RAMONLY
@@ -29,8 +29,9 @@ ROOT = Path.cwd()
 sys.path.insert(0, str(ROOT / "tools"))
 import fm1_install as I  # noqa: E402
 import fm1pkg_make as P  # noqa: E402
+import gn_build  # noqa: E402
 
-PRODUCT = "FM-1_900"                                               # tools/build.py: identity of non-release builds
+PRODUCT = gn_build.identity()                                      # tools/gn_build.py: GN_FM1_ID (gn_hooks.h)
 RAM_ORG, RAM_LIMIT = 0x01C08000, 96 * 1024                         # firmware/app.ld
 POOL_LIMIT, POOL_SPARE = 0x54000, 8192                             # app.ld, build.py check()
 NOINIT_ORG, NOINIT_LEN = 0x01C7C000, 0x3D50                        # app.ld

@@ -178,7 +178,7 @@ static void scene_saved_mine(void)
 {
     static const char *const WORD[5] = {"", "SAVED", "FULL", "NOT SAVED", "SAVED"};
     static const char *const LINE[5] = {"", "SAFE TO UNPLUG", "4 SONGS: NO ROOM", "TRY AGAIN (SAVE)",
-                                        "NOT KEPT AS EASY"};
+                                        GN_KIDS ? "PRESS SAVE AGAIN" : "NOT KEPT AS EASY"};
     gx_xf_t g = GX_XF(22, 78, 0.74);
     gs_head();
     gs_knobs();
@@ -191,7 +191,7 @@ static void scene_saved_mine(void)
     }
     gx_text(Q(172), Q(156), gs.saved == 4u ? &GS_SMALL : &GS_LABEL, 1, LINE[gs.saved % 5u], GX_INK);
     if (gs.saved == 4u)                               /* (round 9: Easy's record of the slot not written) */
-        gx_text(Q(172), Q(170), &GS_SMALL, 1, "NEXT SAVE: A NEW SLOT", GX_INK);
+        gx_text(Q(172), Q(170), &GS_SMALL, 1, GN_KIDS ? "OR IT MAY NOT OPEN" : "NEXT SAVE: A NEW SLOT", GX_INK);
     gs_band("SAVED AS " GN_SONG);
 }
 

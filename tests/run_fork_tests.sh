@@ -167,6 +167,10 @@ run "UX: the same with the Gnomad engines (GN_ENGINES 1: the kit's sixteen pads,
     sh -c "$CLANG -O1 -g -w $SAN -DGN_UX_ENGINES=1 $GNF -o '$OUT/gn_ux_eng_test' tests/gn_ux_test.c -lm && '$OUT/gn_ux_eng_test'"
 run "UX: the retired engines' slots with the editor switch on (GN_EDITOR_HIDES_GONE 1: INFO and DESC \"\", NAMES 0) (ASan, UBSan)" \
     sh -c "$CLANG -O1 -g -w $SAN -DGN_UX_ENGINES=1 -DGN_EDITOR_HIDES_GONE=1 $GNF -o '$OUT/gn_ux_hide_test' tests/gn_ux_test.c -lm && '$OUT/gn_ux_hide_test' UX-7"
+run "V2 for kids (GN_KIDS 1): always Easy, the menu, the update countdown, no dead button, a random walk (ASan, UBSan)" \
+    sh -c "$CLANG -O1 -g -w $SAN $GNF -o '$OUT/gn_kids_test' tests/gn_kids_test.c -lm && '$OUT/gn_kids_test'"
+run "V2: the display's queue: the audio interrupt starts windows at random points, the panel's picture stays whole (ASan, UBSan)" \
+    sh -c "$CLANG -O1 -g -w $SAN -o '$OUT/gn_lcd_queue_test' tests/gn_lcd_queue_test.c && '$OUT/gn_lcd_queue_test'"
 run "Easy: upstream's sources leave the mode byte alone (favourites' row 15 byte 30; NENGINES below 15)" \
     python3 tests/gn_mode_byte_test.py firmware/src
 run "Easy: the start (pick 1): the first power-on Easy + GNOMAD, the mode kept across power cycles, 1.0.1 accepts our record (ASan, UBSan)" \
@@ -181,6 +185,11 @@ run "Easy: the eight sounds and the drums: each speaks at once, each knob a clea
 rm -rf build/gn_screens
 run "Easy: the screens without a synth (build/gn_screens), each the same bytes as tests/gn_screens" \
     sh -c "$CC -O1 -w $GNF -o '$OUT/gn_screen' tests/gn_screen.c -lm && '$OUT/gn_screen' build/gn_screens tests/gn_screens"
+rm -rf build/gn_screens_kids build/gn_screens_kids_eng
+run "V2 for kids: the screens (build/gn_screens_kids), each the picture approved in tests/gn_screens_kids/list.txt" \
+    sh -c "$CC -O1 -w -DGN_KIDS=1 -DGN_WILD_START=0 $GNF -o '$OUT/gn_screen_kids' tests/gn_screen.c -lm && '$OUT/gn_screen_kids' build/gn_screens_kids - tests/gn_screens_kids/list.txt"
+run "V2 for kids: the same with the Gnomad engines, as V2 ships (list_eng.txt)" \
+    sh -c "$CC -O1 -w -DGN_KIDS=1 -DGN_WILD_START=0 -DGN_UX_ENGINES=1 $GNF -o '$OUT/gn_screen_kids_eng' tests/gn_screen.c -lm && '$OUT/gn_screen_kids_eng' build/gn_screens_kids_eng - tests/gn_screens_kids/list_eng.txt"
 rm -rf build/gn_screens_eng
 run "UX: the same screens with the Gnomad engines, and the FM page (build/gn_screens_eng; no approved copy)" \
     sh -c "$CC -O1 -w -DGN_UX_ENGINES=1 $GNF -o '$OUT/gn_screen_eng' tests/gn_screen.c -lm && '$OUT/gn_screen_eng' build/gn_screens_eng"
@@ -188,6 +197,16 @@ run "UX: the same screens with the Gnomad engines, and the FM page (build/gn_scr
 # Gnomad engines (FORK.md): the sound core through the firmware's audio path, the swap on (GN_ENGINES 1)
 run "Gnomad engines: the slots, the core's boot, each engine sounds and frees its voices, switch, mix, controls, idle" \
     sh -c "$CC -O2 -w $GNF -o '$OUT/gn_core_test' tests/gn_core_test.c -lm && '$OUT/gn_core_test'"
+lean() {                                   # V2: the mix without the work on silence, and upstream's own path
+    for g in 0 1; do
+        $CC -O2 -w $GNF -DGN_LEAN=$g -o "$OUT/gn_lean_$g" tests/gn_lean_test.c -lm || return 1
+    done
+    "$OUT/gn_lean_0" write "$OUT/gn_lean.bin" 48 && "$OUT/gn_lean_1" check "$OUT/gn_lean.bin" 48
+    rc=$?
+    rm -f "$OUT/gn_lean.bin"
+    return $rc
+}
+run "V2: the mix without the work on silence (GN_LEAN, gn_lean.c): bit for bit upstream's path, 48 random scenes" lean
 run "Gnomad engines: the presets are the banks': census, NAMES, PRESET bytes, the whole bank bound, every kit's 16 pads, Easy by bank name, its table for the app in build/gn_easy_table.tsv (ASan, UBSan)" \
     sh -c "$CLANG -O1 -g -w $SAN -DGN_BANK_OFF $GNF -o '$OUT/gn_bank_test_off' tests/gn_bank_test.c -lm && '$OUT/gn_bank_test_off' '$OUT/gn_easy_off.tsv' && $CLANG -O1 -g -w $SAN $GNF -o '$OUT/gn_bank_test' tests/gn_bank_test.c -lm && '$OUT/gn_bank_test' '$OUT/gn_easy_off.tsv' build/gn_easy_table.tsv"
 run "Gnomad engines: at most 127 presets an engine (a synthetic FM bank of 200): NAMES whole names in its buffer, PRESET, the screens' list (ASan, UBSan)" \
@@ -200,6 +219,10 @@ run "Gnomad engines: the vendored content is what CONTENT-VERSION.txt names, its
     python3 tests/gn_content_test.py
 run "Gnomad engines: the budget gate's own test, and the CONTENT line against the vendored content" \
     python3 tests/gn_budget_test.py
+run "V2: tools/gn_install.py against a simulated FM-1: over V15, Felucca and Gnomad, and after a cable that came out" \
+    python3 tests/gn_install_test.py
+run "V2: no divide ahead of the test that guards it in the code built for the synth, which stops at a divide by 0 (build/felucca.dis)" \
+    sh -c 'python3 tests/gn_div_guard.py $([ -f build/felucca.dis ] && echo build/felucca.dis)'
 run "Gnomad engines: the target cost check skips only what the build's configuration compiled out" \
     python3 tests/gn_target_budget_test.py
 run "Gnomad engines: the target cost gate (the reachable scorer's control tick both ways round, the adopted lines)" \

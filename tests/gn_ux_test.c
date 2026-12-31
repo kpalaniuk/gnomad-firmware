@@ -20,6 +20,8 @@
 #define GN_ENGINES 1
 #include "../firmware/src/gn_engines.h"
 #endif
+static void sig_at(void);                           /* gn_state.c gn_music_sig: the audio interrupt could run here */
+#define GN_SIG_AT() sig_at()
 #include "gn_host.h"
 #include <sys/wait.h>
 #include <unistd.h>
@@ -645,6 +647,144 @@ static void t_ux5_words(void)
     host_start_easy = 0;
 }
 
+/* V2 (speed): the fingerprint read a setting at a time, the audio interrupt let in between. sig_whole is the pass as
+ * it was, the interrupt held off from its first byte to its last: what each kind of change must come to */
+static uint32_t sig_whole(void)
+{
+    uint32_t h = 2166136261u, t, id;
+    h = gn_fnv(h, song.g, sizeof song.g);
+    for (t = 0; t < NTRK; t++) {
+        for (id = 0; id < P_COUNT; id++) {
+            int16_t v = motion_base_value(&trk[t], id);
+            h = gn_fnv(h, &v, sizeof v);
+        }
+        h = gn_fnv(h, &trk[t].eng_req, sizeof trk[t].eng_req);
+        h = gn_fnv(h, &trk[t].preset, sizeof trk[t].preset);
+        h = gn_fnv(h, trk[t].step, sizeof trk[t].step);
+        h = gn_fnv(h, fm6_patch[t], sizeof fm6_patch[t]);
+    }
+    h = gn_fnv(h, &motion, sizeof motion);
+    return gn_fnv(h, &chain_config, sizeof chain_config);
+}
+static uint32_t sig_n, sig_when = ~0u;               /* the places passed; the one to edit the music at */
+static void (*sig_edit)(void);
+static void sig_at(void)
+{
+    if (sig_n++ == sig_when)
+        sig_edit();
+}
+static uint32_t sig_pass(uint32_t when, void (*edit)(void))   /* one pass, the music edited in the middle of it */
+{
+    uint32_t h;
+    sig_n = 0;
+    sig_when = when;
+    sig_edit = edit;
+    h = gn_music_sig();
+    sig_when = ~0u;
+    return h;
+}
+static uint8_t *sig_p;                               /* the byte the edit changes */
+static void sig_flip(void) { *sig_p ^= 0x15u; }
+static uint32_t sig_trk, sig_id;
+static void sig_move(void)                           /* a motion takes a setting over: what sounds, not the music */
+{
+    motion_base[sig_trk][sig_id] = trk[sig_trk].p[sig_id];
+    motion_active[sig_trk][sig_id / 32u] |= 1u << (sig_id % 32u);
+    trk[sig_trk].p[sig_id] ^= 0x2Au;
+}
+static void sig_moved(void) { motion_restore(&trk[sig_trk]); }
+static void sig_much(void)                           /* a take's worth at once, on every track, and the tempo */
+{
+    uint32_t t;
+    for (t = 0; t < NTRK; t++) {
+        trk[t].step[t * 9u].note[0] ^= 3u;
+        trk[t].p[P_LEVEL] ^= 1;
+        trk[t].preset ^= 1u;
+    }
+    song.g[G_BPM] ^= 1;
+}
+static void t_ux5_mid_pass(void)
+{
+    struct { void *p; uint32_t n; } at[3u + 6u * NTRK];
+    uint32_t n = 0, i, j, k, t, s0, places, bytes = 0, bad = 0, missed = 0, third = 0, r = 1;
+    host_easy_gnome();
+    host_tap(B_PLAY);
+    host_wait_ms(300);
+    s0 = sig_pass(~0u, 0);
+    places = sig_n;
+    CHECK(places > NTRK * P_COUNT, "the interrupt is let in after each setting");
+    CHECK(s0 == sig_whole(), "nothing changes: the fingerprint as it always was, byte for byte");
+    sig_trk = 2;                                       /* a setting under a motion: its base is the music */
+    sig_id = P_LEVEL;
+    sig_move();
+    CHECK(gn_music_sig() == s0 && sig_whole() == s0, "a motion sounding: the same music");
+#define SIG_IS(x) (at[n].p = &(x), at[n++].n = sizeof(x))
+    SIG_IS(song.g);
+    SIG_IS(motion);
+    SIG_IS(chain_config);
+    for (t = 0; t < NTRK; t++) {
+        SIG_IS(trk[t].p);
+        SIG_IS(trk[t].eng_req);
+        SIG_IS(trk[t].preset);
+        SIG_IS(trk[t].step);
+        SIG_IS(fm6_patch[t]);
+    }
+    SIG_IS(motion_base[2][P_LEVEL]);
+    /* every byte of the music, changed at the first place, the last and four between; and one byte of each part at
+     * every place there is */
+    for (i = 0; i < n; i++)
+        for (j = 0; j < at[i].n; j++) {
+            uint32_t all = j == at[i].n / 2u, h1, h2, w, heard = 1;
+            sig_p = (uint8_t *)at[i].p + j;
+            if (at[i].p == (void *)trk[2].p && j / 2u == P_LEVEL)
+                heard = 0;                           /* (what the motion sounds, not the music) */
+            bytes++;
+            for (k = 0; k < (all ? places : 6u); k++) {
+                r = r * 1103515245u + 12345u;
+                w = all ? k : k == 0u ? 0u : k == 1u ? places - 1u : (r >> 8) % places;
+                h1 = sig_pass(w, sig_flip);
+                h2 = sig_pass(~0u, 0);
+                bad += h2 != sig_whole();            /* the next pass is the changed music's own */
+                missed += heard && h2 == s0;         /* .. and says it changed */
+                third += h1 != s0 && h1 != h2;       /* this pass: the music before it or after it, nothing else */
+                sig_flip();
+                bad += gn_music_sig() != s0;         /* changed back: as it was */
+            }
+        }
+    printf("    %u bytes of music, %u places in a pass\n", bytes, places);
+    CHECK(bytes > 3000u && !bad, "a change in the middle of a pass: the next pass is what a held-off one would give");
+    CHECK(!missed, "..and every one is noticed");
+    CHECK(!third, "..the pass itself is the music before the change or after it");
+    motion_restore(&trk[2]);
+    for (k = 0, bad = 0; k < places; k++) {          /* a motion takes a setting over in the middle, and lets it go */
+        sig_trk = k % NTRK;
+        sig_id = (k / 3u) % P_COUNT;
+        bad += sig_pass(k, sig_move) != s0;
+        bad += sig_pass(k, sig_moved) != s0;
+    }
+    CHECK(!bad, "a motion moving what sounds in the middle of a pass: the same music, no false change");
+    for (k = 0, bad = 0; k < places; k++) {          /* many places at once: the next pass has them all */
+        sig_pass(k, sig_much);
+        bad += gn_music_sig() != sig_whole() || gn_music_sig() == s0;
+        sig_much();
+        bad += gn_music_sig() != s0;
+    }
+    CHECK(!bad, "a take's worth of changes at once in the middle of a pass: all in the next one");
+    for (k = 0, bad = 0; k < places; k += 7u) {      /* the save's own pass: a change in it is never called SAVED wrongly */
+        sig_p = &trk[1].step[5].vel;
+        sig_n = 0;
+        sig_when = k;
+        sig_edit = sig_flip;
+        gn_saved_now();
+        sig_when = ~0u;
+        bad += gn.saved_sig != s0 && gn.saved_sig != sig_whole();
+        gn.music_sig = gn_music_sig();
+        bad += (gn.music_sig == gn.saved_sig) != (gn.saved_sig == sig_whole());
+        sig_flip();
+    }
+    CHECK(!bad, "a change during the save's own pass: SAVED only if that pass read it");
+}
+
 static void t_ux5_strip(void)
 {
     char b[32];
@@ -760,6 +900,7 @@ static void t_ux7_engines(void)
     CHECK(!bad && total > 0u, "PRESETS: every sound of the five, none of a retired engine");
     CHECK(LY_INIT == 5u, "the EDIT layer: a key for each of the five, INIT on the sixth");
 
+#if !GN_KIDS                                          /* (a page of Advanced's) */
     /* ENG (the PRESETS page's KNOB 2): five detents round from VA, each a Gnomad engine */
     for (page = 0; page < NPAGES && PAGES[page].graph != GR_BROWSE; page++)
         ;
@@ -777,6 +918,7 @@ static void t_ux7_engines(void)
         bad += !eng_ok(TSEL->eng_req);
     }
     CHECK(page < NPAGES && !bad && TSEL->eng_req == 9u, "ENG turned: VA FM DRUMS GNOME SAMPLER and round, both ways");
+#endif
 
     /* the editor: INFO, DESC's ENG names, NAMES */
     len = host_request(ED_INFO, 0, 0);
@@ -829,17 +971,21 @@ static uint32_t wkey(uint32_t c)                    /* the white key of place c 
 
 static void t_seq1_ring(void)
 {
-    static const uint8_t RING[6] = {GP_PLAY, GP_GROOVES, GP_LOOP, GP_STEPS, GP_MIX, GP_HOME};
+#if GN_KIDS_WILD                                          /* V2: the creature's page, one past SOUND (gn_wild.c) */
+    static const uint8_t RING[] = {GP_PLAY, GP_WILD, GP_GROOVES, GP_LOOP, GP_STEPS, GP_MIX, GP_HOME};
+#else
+    static const uint8_t RING[] = {GP_PLAY, GP_GROOVES, GP_LOOP, GP_STEPS, GP_MIX, GP_HOME};
+#endif
     uint32_t i;
     int16_t bpm;
     host_easy();
     bpm = song.g[G_BPM];
     CHECK(gn.page == GP_HOME, "(on Home)");
-    for (i = 0; i < 6u; i++) {
+    for (i = 0; i < NELEM(RING); i++) {
         host_turn(EN_SELECT, 1);
         ui_draw();
         CHECK(gn.page == RING[i], "SELECT, a detent: the next page of the ring (HOME SOUND GROOVES LOOP STEPS MIX; SONG hidden: round FLOW-1)");
-        CHECK(gs.ring == (i + 1u) % 6u + 1u, "..its dot filled in the header");
+        CHECK(gs.ring == (i + 1u) % NELEM(RING) + 1u, "..its dot filled in the header");
     }
     CHECK(song.g[G_BPM] == bpm, "..SELECT alone never moves the tempo");
     host_turn(EN_SELECT, -1);
@@ -1179,8 +1325,10 @@ static void t_flow1_transport(void)
     host_wait_ms(GN_RESTART_MS + 50u);
     host_btn(B_PLAY, 0);
     host_frame();
+#if !GN_KIDS
     host_hold_switch(2100);                          /* (a restart queued, then into Advanced) */
     CHECK(!gn.on && !gn.tq, "leaving Easy with a restart queued: nothing queued for Advanced's transport");
+#endif
 }
 
 static void t_flow1_fill(void)
@@ -1360,7 +1508,7 @@ static void t_flow1_grooves(void)
 {
     uint32_t i, at;
     host_easy();
-    host_turn(EN_SELECT, 2);                         /* HOME, SOUND, GROOVES */
+    host_turn(EN_SELECT, 2 + !!GN_KIDS_WILD);        /* HOME, SOUND, (WILD,) GROOVES */
     CHECK(gn.page == GP_GROOVES && gn_view() == GV_GROOVES, "SELECT twice from Home: GROOVES, the shelf");
     key(flow_wkey(0), 60);                           /* key 1: HEAD NOD, stopped: loads and plays */
     host_frame();
@@ -1444,7 +1592,7 @@ static void t_flow1_ew(void)
     uint32_t i, k, note;
     int16_t e0, e1;
     host_easy();
-    host_turn(EN_SELECT, 2);                         /* GROOVES */
+    host_turn(EN_SELECT, 2 + !!GN_KIDS_WILD);        /* GROOVES */
     key(flow_wkey(0), 60);                           /* key 1, stopped: HEAD NOD now */
     host_frame();
     CHECK(gn.tile == 1u && gn_gnomad_kit(3) && trk[3].preset == EW_KIT(BOOM_BAP) && trk[3].p[P_E4] == 50 - 64 &&
@@ -1584,10 +1732,13 @@ static const struct {
 #if GN_ENGINES
     {"UX-3 the Gnomad FM: SHIFT shows no deep page in Easy (round FLOW-1, M2)", t_ux3_fm},
 #endif
+#if !GN_KIDS                                          /* (V2 has no other mode to switch to: gn_kids_test.c) */
     {"UX-4 page identity and the selected track across the switch, both ways; the Gnome only on Home", t_ux4_identity},
     {"UX-4 a mode switch never converts a project: an off-grid track byte for byte, every page visited", t_ux4_never_converts},
+#endif
     {"UX-4 SHIFT's depth: MUTE on Home, a step's note and strength (undone), pan on the volumes", t_ux4_shift},
     {"UX-5 the save words: SAVED only when a save was read back the same; ON SYNTH otherwise, never a guess", t_ux5_words},
+    {"UX-5 the music changed in the middle of a fingerprint's pass: every change noticed, none invented (V2)", t_ux5_mid_pass},
     {"UX-5 the status strip: what plays and where you are, on every page", t_ux5_strip},
     {"UX-6 Home: a selection move redraws both rows whole (the outline's right end too)", t_ux6_select},
 #if GN_ENGINES

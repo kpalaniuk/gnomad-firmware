@@ -53,6 +53,31 @@
 #define GN_DROP_NOISE 0
 #endif
 
+/* V2 (FORK.md, "V2: the engine's speed"): the shipping build has no Felucca engine left, so a part's own buffer is
+ * always 0, the chorus bus has no input, the delay and the reverb get one from the FX layer's THROW alone and the mix
+ * is mono: voice.c, fx.c and audio.c then skip what works on silence (gn_lean.c). GN_LEAN 0: upstream's path, as V1;
+ * a comparison build that keeps a Felucca engine has upstream's path too */
+#ifndef GN_LEAN
+#define GN_LEAN 1
+#endif
+#define GN_ALL (GN_ENGINES && GN_DROP_ANALOG && GN_DROP_PHASE && GN_DROP_LOFI && GN_DROP_VOICE && \
+                GN_DROP_TRIO && GN_DROP_WHEEL && GN_DROP_GRAIN && GN_DROP_PHYS && GN_DROP_SLICE && GN_DROP_SAMPLE && \
+                GN_DROP_DRUM && GN_DROP_FM6 && GN_DROP_NOISE) /* every sounding engine is a Gnomad one */
+#define GN_ONLY (GN_LEAN && GN_ALL)
+/* V2: the voices all parts share, Felucca's tokens and the core's own (GC_VOICES, set here for gn_core_unity.h). 8 as
+ * upstream; V2's faster engine carries more, so that a full song's parts need not take notes from each other */
+#ifndef GN_VOICES
+#define GN_VOICES (GN_ALL ? 12 : 8)
+#endif
+#if GN_ALL
+#define GC_VOICES ((unsigned)GN_VOICES)
+/* V2: the Gnome's voice is the core's dearest (8 % of the time there is, each) and he sings chords: at most this many of
+ * his at once, the last chord's as they ring out among them (the quietest of those makes room first) */
+#ifndef GC_GNOME_VOICES
+#define GC_GNOME_VOICES 8u
+#endif
+#endif
+
 /* Gnomad (FORK.md, round UX-L): with the swap, Felucca's engines it compiled out beyond the six it replaces (ANALOG
  * PHASE LOFI SAMPLE VOICE TRIO NOISE, gn_engines.h): their slots keep their numbers (the stores, the protocol) and
  * nothing on the synth lists them (engines.c eng_gone, ENGINE_ORDER; core.h NENG_SHOWN) */

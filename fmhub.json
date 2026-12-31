@@ -1,0 +1,10 @@
+{
+  "what": "A synth for kids, or adults who act like kids. Press a key and a round fellow in a pointy hat sings it in that note's own color. Hold a chord and he grows extra eyes. Four knobs reshape him, his band knows five songs, and you can record your own. It keeps no score.",
+  "author": "Kyle Palaniuk",
+  "displayname": "Gnomad",
+  "kinds": ["synth", "groove"],
+  "cheat": "https://gnomad.cc/synth/guide/",
+  "image": "docs/gnomad/hub.png",
+  "color": "#F78E1E",
+  "sounds": "CC0: Versilian Studios VSCO-2 Community Edition and VCSL (piano, flute, sax, kit); tine, string and knocks are our own, made by our script gen_factory_pcm.py"
+}

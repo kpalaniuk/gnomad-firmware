@@ -264,6 +264,28 @@ static int gn_gv_free(void)
     return 0;
 }
 
+#if GN_ENGINES
+#define GN_SETTLE_MS 50u
+/* (first notes) the main loop, a song loaded and not yet started (gn_gv_load): its sounds bound, and their
+ * own knobs, pages and the master controls with the core, before the start is asked for: a batch a track a sound
+ * buffer, so four or five buffers. GN_SETTLE_MS at most: then it starts as it is, the rest sent as it plays */
+static void gn_gv_settle(void)
+{
+    uint32_t t0 = fm1_ms, ti, wait;
+    do {
+        uint8_t was = gn_posts;
+        fm1_wdt_feed();
+        for (ti = 0, wait = gna.mpend; ti < NTRK; ti++)
+            wait |= gnh.pending[ti] | gna.pend[ti];     /* (read before the pass, which skips a full mailbox: the */
+        gn_core_host();                                 /* interrupt may empty one at any moment. All empty, and the */
+        wait |= gn_posts != was;                        /* pass posts nothing: all is sent) */
+        for (ti = 0; ti < NTRK; ti++)
+            wait |= gnc_engine(trk[ti].eng_req) >= 0 && (gnh.seen[ti] != gnc.bseq[ti] || gnc.preset[ti] != trk[ti].preset ||
+                                                         gnc.bound[ti] != trk[ti].eng_req + 1u);
+    } while (wait && fm1_ms - t0 < GN_SETTLE_MS);
+}
+#endif
+
 /* groove g onto the four tracks, by Easy's own hand (see the top), and from the top */
 static void gn_gv_load(uint32_t g)
 {
@@ -278,6 +300,8 @@ static void gn_gv_load(uint32_t g)
         settings_save();                              /* record written with the next settings save) */
     }
 #endif
+    if (!song.g[G_CLOCK])
+        transport_req = 4u;                           /* (V2 speed: quiet from here to the start below, from silence too) */
     for (p = 0; p < NTRK; p++) {
         const gn_gvtrk_t *T = &G->t[p];
         track_t *t = &trk[p];
@@ -317,10 +341,16 @@ static void gn_gv_load(uint32_t g)
         fm1_irq_on();
         pat_sig[p] = steps_sig(t);                    /* (a pattern load's: the next replaces it without asking) */
         pat_last[p] = 0;
+#if GN_ENGINES
+        gn_core_host();                               /* (its knobs on their way while the next track loads) */
+#endif
     }
     if (!song.g[G_CLOCK]) {
         song.g[G_BPM] = (int16_t)clamp(G->bpm, GP[G_BPM].min, GP[G_BPM].max);
-        transport_req = song.playing ? 3u : 1u;      /* (from the top: a restart, or a start) */
+#if GN_ENGINES
+        gn_gv_settle();                               /* (its sounds as it set them from the first note on) */
+#endif
+        transport_req = 3u;                           /* (from the top) */
     }
 }
 
@@ -402,4 +432,27 @@ static void gn_tiles_keys(uint32_t notes)
         if (((notes >> k) & 1u) && GN_WHITE[k] < GN_NTILES)
             gn_tile_press(GN_WHITE[k]);
 }
+
+#if GN_KIDS_WILD
+/* V2 (gn_wild.c): which of the five plays, + 1; 0 none. gn.grv says which was loaded last and stays when another
+ * song is, so the tracks are asked: the chords' first or the bass's first event still where the groove put it (a
+ * lead the child records over it is still that song) */
+static uint32_t gn_gv_now(void)
+{
+    uint32_t g = gn.grv & GN_GV_NUM, p;
+    for (p = 1; song.playing && g && g <= GN_NGROOVES && p < 3u; p++) {
+        const uint8_t *e = GN_GROOVES[g - 1u].t[p].ev;
+        const step_t *s = &trk[p].step[e[0] & 63u];
+        if (trk[p].p[P_SLEN] == GN_GROOVES[g - 1u].len && s->time == ST_NOTE && s->note[0] == (e[1] & 127u))
+            return g;
+    }
+    return 0;
+}
+/* PRESETS there turns the songs; PLAY with nothing on any track starts the first */
+static void gn_gv_wild(int32_t s)
+{
+    gn_gv_turn(s < 0 ? -1 : 1);
+    gn.peek_t = 0;                                    /* (its own page says which: no list) */
+}
+#endif
 #endif

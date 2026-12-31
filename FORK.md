@@ -48,7 +48,7 @@ update loader inside it.
    own hello message. Upstream's parser ignores frames it does not know, so its editor keeps
    working.
 5. **The USB port name** was "Felucca" (`firmware/src/usb.c`) until 2026-10-11: the
-   app now names itself "Gnomad Synth V1"; the update loader keeps "Felucca Update" (Branding, round G).
+   app now names itself "Gnomad Synth V2" ("V1" up to release 12); the update loader keeps "Felucca Update" (Branding, round G).
 6. **Firmware is built only in CI**: `.github/workflows/firmware.yml` on x86-64 Linux
    runners, never on a developer's machine. Every push to `main` and every pull request builds the
    package and runs the host tests. The packages are on the run page as artifacts.
@@ -142,10 +142,10 @@ file adds or updates its line here. Files that are entirely ours (`FORK.md`, `.g
 | `firmware/src/audio.c` | Round 26 (3 lines): in `audio_block`, after `uac_tap` (the USB audio input's copy of the master output) and before the 24-bit shift, `gn_click(out, n)`: the recording's metronome added to what the codec plays only, so the USB audio never carries it. One out-of-line call a block; it returns at once unless a click is due or sounding (never while the record has no Gnomad marker: upstream's tests, another firmware's record) |
 | `firmware/src/ui_draw.c` | Easy (4 lines): in `ui_draw`, after `ui.frame++`, `if (gn_draw()) return;` (Easy's screens). 0 while Easy is off and during main.c's update countdown |
 | `firmware/src/project.c` | Round 27 (F15, 7 lines): in `project_save_as`, after a save on flash, and in `project_rename`, after a rename on flash, `gn_project_saved(slot)`: the slot written is noted as the last save (Easy's record of it is written at the next input call, `gn_easy.c gn_last_keep`), so power-on restores it. It returns at once with `GN_START_EASY` 0 (upstream's tests) and for Easy's own save (which writes its own record) |
-| `firmware/src/main.c` | Branding, round G (3 lines, text only): the splash `GNOMAD` / `SYNTH V1`, the crash page's title `GNOMAD CRASH`. A protected file: the gate allows exactly these lines |
+| `firmware/src/main.c` | Branding, round G (3 lines, text only): the splash `GNOMAD` / `SYNTH V2` (V1 up to release 12), the crash page's title `GNOMAD CRASH`. A protected file: the gate allows exactly these lines |
 | `firmware/src/felucca.c` | Branding, round V1.6 (7 lines around `#include "usb.c"`): `STR1 -> GN_STR1` saved (`#pragma push_macro`), upstream's shared manufacturer array renamed `STR1_UPSTREAM` (unused, dropped by the linker) for the app only, a size check that `get_desc` sends the 14-byte `Gnomad`, `#undef STR1` after. loader.c and upstream's host tests include usb.c without these lines |
-| `firmware/src/usb.c` | Branding, rounds G and V1.6 (1 line): the app's USB strings, manufacturer `Gnomad` (`GN_STR1`, after `_Pragma("pop_macro(\"STR1\")")`, which points `get_desc`'s `STR1` at it) and product `Gnomad Synth V1` (STR2), in the `#else` of `#ifdef FELUCCA_LOADER`; the loader's `Hügelton Instruments` / `Felucca Update` and every other byte unchanged. A protected file: the gate allows exactly this line |
-| `firmware/src/ui_menu.c` | Branding, rounds G and V1.6: ABOUT's top shows GNOMAD, "Gnomad Synth V1", the version and the QR to https://gnomad.cc, nothing of Felucca; CREDITS opens with `Includes code from Felucca by Leo Kuroshita, GPL-3`, then the third-party notices (Dexed + msfa / FM6 dropped: FM6 is retired); Felucca's own credit block and the Hügelton copyright / URL lines dropped |
+| `firmware/src/usb.c` | Branding, rounds G and V1.6 (1 line): the app's USB strings, manufacturer `Gnomad` (`GN_STR1`, after `_Pragma("pop_macro(\"STR1\")")`, which points `get_desc`'s `STR1` at it) and product `Gnomad Synth V2` (STR2; V1 up to release 12), in the `#else` of `#ifdef FELUCCA_LOADER`; the loader's `Hügelton Instruments` / `Felucca Update` and every other byte unchanged. A protected file: the gate allows exactly this line |
+| `firmware/src/ui_menu.c` | Branding, rounds G and V1.6: ABOUT's top shows GNOMAD, "Gnomad Synth V2", the version and the QR to https://gnomad.cc, nothing of Felucca; CREDITS opens with `Includes code from Felucca by Leo Kuroshita, GPL-3`, then the third-party notices (Dexed + msfa / FM6 dropped: FM6 is retired); Felucca's own credit block and the Hügelton copyright / URL lines dropped |
 | `firmware/src/editor.c` | Easy (6 lines): in `ed_handle`, after `ed_begin(cmd)` and before any command runs, `gn_editor(cmd, a, na)`: what the command may write is no longer Easy's (a write of steps, pattern settings, motion, a song, a project or a backup drops Easy's undo copy; a sound or project load ends Easy's ownership of the sound it reaches). In `ED_PROJECT`, after the save (a failed save returns before it), `gn_project(op, slot)`: the save read back from flash for the "saved, safe to unplug" screen. Both return at once while Easy is off |
 | `firmware/src/felucca.c` | Gnomad engines (1 line): `#include "gn_engines.h"` after the build options, before the HAL and `core.h`: the engine swap's options (`GN_ENGINES`, the retired engines), decided before any engine is compiled. Only felucca.c includes it, so upstream's host tests build Felucca's engines as before |
 | `firmware/src/core.h` | Gnomad engines: `#include "gn_size_flags.h"` (gn/size-plan, a413386: the `GN_DROP_*` flags, default 0, and `GN_ENGINES` 0 unless felucca.c set it) and `NENG_SHOWN` less `GN_ENGINES` (slot 8 is not offered with the swap) and `GN_GONE_N` (the retired slots, UX-L) |
@@ -161,6 +161,7 @@ file adds or updates its line here. Files that are entirely ours (`FORK.md`, `.g
 | `tests/target_budget.py` | Gnomad engines (about 20 lines): when `tests/gn_target_budget.py` is in the tree, the functions of the engines the build compiled out (by the build's own configuration, `build/gn_engines.txt`, which `build_info.py --engines` writes) are printed "retired" instead of failing, and after upstream's lines the fork's check runs (the core's functions, each slot against the retired engine's lines, the audio interrupt with the core's per-block work). Upstream's lines, rule and tolerance are unchanged |
 | `firmware/src/eng_sample.c` | Gnomad engines (6 lines): with `GN_ENGINES`, `pow2_q16` and `sample_next` stay calls (`noinline`): with GRAIN and SLICE retired SAMPLE is their only caller, the compiler inlined them, and `sample_render`'s loop then carried their per-sample work that V1's target budget line (126) never counted (CI run 38079745344: 1,106) |
 | `firmware/src/ui_menu.c` | Gnomad engines (10 lines, re-vendor of gnomad-core 0f72e43): two entries in ABOUT's third-party notices (`MENU_CREDITS`, after Rings): the Gnomad core's FM kernel from msfa (Google Inc., Apache-2.0) and its drum voices (Emilie Gillet, MIT), as the core's NOTICE asks. The ABOUT document changes, so the skin's inert test leaves exactly ABOUT's 4 x 8 renders out (`tests/gn_skin_tests.sh`, the same lines as Branding round G on gn/gnomad-1.0) |
+| `firmware/src/ui_draw.c`, `ui_input.c`, `ui_menu.c` | V2 for kids (`GN_KIDS`, gn_hooks.h; 0 = V1, byte for byte): the only two ways into Felucca's own pages are closed, so the compiler leaves out what only they use (69,196 B). What stays of Felucca's: the update countdown, MENU without COLOR and HOLD (HOME + SAVE held 2 s, over Easy), CALIBRATION, ABOUT with the licence notices. `tests/gn_kids_test.c` |
 | `LICENSING.md` | Gnomad engines (2 rows, same re-vendor): the Gnomad core's adapted msfa (Apache-2.0) and drum code (MIT) in the third-party table |
 | `firmware/src/ui.c`, `ui_graph.c`, `ui_draw.c`, `console.c`, `editor.c`, `tests/hostsim.c` | Gnomad engines (round FW-CONTENT-7, one expression a reader): a preset is read through `GN_PRESET` / `GN_PRESET_NAME` / `GN_PRESET_PAT` (`gn_size_flags.h`): without `GN_ENGINES` upstream's `&e->presets[k]`, `.name`, `.pat`; with it the Gnomad engines' records (they keep no `preset_t` table). In ui.c `apply_preset_to` reads the fields through one pointer, `pr` |
 | `tools/gen_samples.py` | a413386: `felucca_samples.h` puts the bundled audio, zone extents and BREAK behind `GN_DROP_SAMPLES` (indices and metadata kept); its summary line says the block is generated always and compiled in only with `GN_DROP_SAMPLES` 0 |
@@ -169,6 +170,11 @@ file adds or updates its line here. Files that are entirely ours (`FORK.md`, `.g
 | `firmware/src/ui.c` | Round EW (4 lines, `GN_ENGINES` only), `page_visible`: SLICER and MOD are not offered on a Gnomad sound, ENV DEST and LFO DEST only where a knob of theirs plays (`gn_page_shown`) |
 | `firmware/src/ui_draw.c`, `ui_graph.c`, `ui_input.c` | Round EW (`GN_ENGINES` only): the MIXER page has no PAN on the mono core (SPEC/01 D03): its card is a knob with nothing to do (the skin says "Mono: no pan"), its graph draws no pan knob, KNOB 2 writes nothing; upstream's lines in the `#else` |
 | `firmware/src/editor_fm6.c` | Size diet (3 lines, 2 expressions): factory patch k is read through `FM6_FACTORY_ROW(k)`, upstream's `FM6_FACTORY[k]` unless the retired FM6's stub (`gn_size_fm6.h`) defines it as `FM6_INIT`'s 128 zeros (the 1,024 B all-zero table it replaces held the same bytes) |
+| `firmware/src/icons.c`, `tools/gen_aa_icons.py` | V2 (room, 6 and 9 lines): the generator also writes the icon cells V2's own pages draw (`KIDS`, `AK12_*` and `AK16_*`), and with `GN_KIDS` icons.c reads those ("V2: room in the image"); upstream's tables are written as before and used with `GN_KIDS` 0 |
+| `firmware/src/seq.c` | V2 (speed, about 24 lines under `#if FELUCCA_GN`): `transport_req` 4 and `seq_quiet`. A song loaded over a playing one is quiet from the load's start (its notes end in a block of their own) and starts once its sounds are with the core; a start waits for its half's last block (`seq_last`, set in `audio.c`'s interrupt) ("V2: the engine's speed") |
+| `firmware/src/motion.c` | V2 (speed, 2 lines): `motion_restore` passes 32 settings at a time when no motion holds any of them |
+| `firmware/src/voice.c`, `fx.c`, `audio.c` | V2 (the `GN_ONLY` guards, about 14 lines): with no Felucca engine in the build, `track_render`, `mix_part` / `mix_block` and `audio_block`'s last loop come from `gn_lean_voice.c` and `gn_lean.c`, and `engine_block` keeps no `pe_old`; upstream's stay in the `#else`, byte for byte ("V2: the engine's speed") |
+| `firmware/src/lcd.c` | V2 (the creature's frames, `LCD_QUEUE`, off with `GN_KIDS_WILD` 0): a queue of windows that wait for the link (`lcd_take`, `lcd_give`, `lcd_pump`, `lcd_pump_irq`); `lcd_sync` sends what waits first, so every other access finds the link as before; `lcd_window` sends its rows and columns through the queue's `lcd_win` ("V2: the creature's frames") |
 
 **Not a touch, but bytes of upstream's record we use.** Easy keeps the mode the synth was left in (round 7,
 pick 1) in favourites' row 15, byte 30 of the settings record (`persist_t`), and (round 8) its song's slot in
@@ -1207,7 +1213,7 @@ sequence is 74,160, the countdown's.
   and `fm6_core.c:341` overflows a signed add, as UBSan reports: defined by every compiler upstream uses,
   undefined in C. Our tests exempt upstream's sources from UBSan (`tests/gn_ubsan_upstream.txt`).
 | `firmware/src/felucca.c` | the build's name: `FELUCCA_VERSION` from `build/gen/gn_name.h` when CI wrote it and nothing else defines it (5 lines, before upstream's default). The skin: `GSK_BUILD` (default 1) after the build options, `gn_skin.h` before `gfx.c`, `gn_skin.c` after `ui_layer.c` (9 lines) |
-| `firmware/src/gfx.c` | the skin (each under `#if GSK_BUILD`, 17 lines): `palette_set` calls `gsk_palette(i)` after the derivation; `palette_from_stored` reads 13 as GNOMAD; `palette_to_stored` is `gsk_palette_to_stored` and `palette_stored_ok` is `gsk_palette_stored_ok` (a tagged GNOMAD, 72, refused; upstream's two lines kept under `#else`); `cv_keycap` calls `gsk_keycap` (a knob's badge in its colour) |
+| `firmware/src/gfx.c` | the skin (each under `#if GSK_BUILD`, 17 lines): `palette_set` calls `gsk_palette(i)` after the derivation; `palette_from_stored` reads 13 as GNOMAD; `palette_to_stored` is `gsk_palette_to_stored` and `palette_stored_ok` is `gsk_palette_stored_ok` (a tagged GNOMAD, 72, refused; upstream's two lines kept under `#else`); `cv_keycap` calls `gsk_keycap` (a knob's badge in its colour). V2: `cv_px` is declared word-aligned (`_Alignas(4)`), as gn_wild.c writes two pixels at a time |
 | `firmware/src/ui_draw.c` | the skin (12 lines): `draw_column` entry (the card), `draw_head` (the message in words, before upstream's `cv_free_hint`), `draw_foot` entry, `draw_confirm` entry (its No / Yes are literals inside `draw_confirm`, which `confirm_text` alone cannot reach; the target's name is drawn as stored) |
 | `firmware/src/ui_graph.c` | the skin (18 lines): `graph_grid` entry, `graph_chord` (its caption), `graph_mod` entry (the slots' sources and destinations in words, measured), `graph_slices` (the length), `panel_note` (its words), `graph_song` entry |
 | `firmware/src/ui_layer.c` | the skin (9 lines): `lcell` (its name; a waiting repeat in second ink), `layer_scl` entry (the scale cells in words, measured), `draw_layer` (the footer's key words, before upstream's `cv_key_row`) |
@@ -1447,8 +1453,8 @@ round V1.6 it is `V1`, six). The deltas are
 against the base (434dafc: image 477,008 B, `.data+.bss` 88,884 B) and only keep the floors' arithmetic; the binding
 figures are the absolute `max:` keys (`.github/ci/gn_budget.py`: `max:<figure> N`, the most the figure may be):
 
-- `max:image 565180` (= 581,564 − 16,384 floor) and `max:.data+.bss 94208` (= 98,304 − 4,096 floor), with the floors as
-  `free:` figures too (the `image` delta, +88,172 = 565,180 − 477,008, follows the floor). The floor was lowered to
+- `max:image 566204` (= 581,564 − 15,360 floor; 565,180 until round V1.1) and `max:.data+.bss 94208` (= 98,304 − 4,096 floor), with the floors as
+  `free:` figures too (the `image` delta, +89,196 = 566,204 − 477,008, follows the floor). The floor was lowered to
   12,288 B on 2026-10-12 (round MF: macro.c + plate + Gnome voice 2, +7,972 B core) and is back at 16,384 B
   since the size diet ("Size diet" below: the image 569,060 -> 560,148 B);
 - `max:core:image 81920` (D20, 2026-10-10: the shared allowance 16 → 24 KiB; was 73,728): the core's code and constants
@@ -1471,7 +1477,7 @@ The audio interrupt's static depth may grow by 1,536 B (the core's render is at 
 estimate follows the direct call from fx.c into the core).
 
 ```
-gn-budget ENGINES image +88172 .data +64 .bss +5324 .data+.bss +5324 pool +0 .noinit +0 .ram_text +0 free:image 16384 free:.data+.bss 4096 stack:fm1_cstart +256 stack:fm1_alnk0_irq +1536 stack:fm1_timer5_irq +64 stack:ui_draw +512 stack:ui_input +256 max:image 565180 max:.data+.bss 94208 max:core:image 81920 max:core:ram 7168 max:content 196152 max:ram:rest 17644
+gn-budget ENGINES image +89196 .data +64 .bss +5324 .data+.bss +5324 pool +0 .noinit +0 .ram_text +0 free:image 15360 free:.data+.bss 4096 stack:fm1_cstart +256 stack:fm1_alnk0_irq +1536 stack:fm1_timer5_irq +64 stack:ui_draw +512 stack:ui_input +256 max:image 566204 max:.data+.bss 94208 max:core:image 81920 max:core:ram 7168 max:content 196152 max:ram:rest 17644
 ```
 
 The content's own line (round FW-CONTENT-1): the vendored files' sizes (`firmware/gnomad-content`: the pitched bank,
@@ -2766,6 +2772,7 @@ the pages; their head comments are the law of each knob):
 - **Kits and the Gnome (M2).** HAND DRUM and TOMS are kits on the Gnomad DRUMS (GNF_PADS): white keys pads 1..16; on a
   Gnomad kit the eleven black keys are LOW TOM .. CRASH, each once (they were Felucca's GM notes, three duplicates).
   Easy's GNOME loads with TALK 12: the core sings each key's syllable (P20, key mod 12); gn_key needs no part in it.
+  (V2, `GN_KIDS`: TALK 0, the record's own AH on every key: "V2: VOWEL on every key".)
   The grooves play the kits they were written for (HEAD NOD Boom Bap, FLOOR FILLER House, RAINY DESK Hush, NIGHT BUS
   Night Bus, SKY GARDEN Pebble; all played House) with their TONE, DECY and SNAP on EDIT 2 (64-centred).
 - **Tests**: tests/gn_wire_test.c (run_fork_tests.sh; ASan, UBSan): every page knob that reaches the core moves a fresh
@@ -2974,3 +2981,164 @@ the synth's face shows GNOMAD, not Felucca. The product is **Gnomad Synth V1**.
   The ABOUT page and the console already show the part after it.
 - **The milestone is `V1`** (`GN_MILESTONE`, `.github/workflows/firmware.yml`'s env; budgets read `GN_BUDGET_LINE`):
   the build is named `GNOMAD V1 <6 hex>` (ABOUT), `FELUCCA GNOMAD V1 <6 hex>` (INFO), tag `gnomad-v1-<7 hex>`.
+
+## Round V1.1: newer FM-1 units (2026-12-29)
+
+A fix round. Release 12 accepted one flash chip only, so an FM-1 with the newer one could be installed but could not save,
+take an update or go back over MIDI.
+
+- `firmware/src/project.c`: upstream f4cbb6a2, the UC25HQ80 (JEDEC 0xB36014) beside the P25Q80 (0x856014). Ported to this
+  repository first by arniebradfo (gnomad-firmware pull request 4).
+- `firmware/src/lcd.c`: upstream c614d5a3, the panel's whole setup after the reset, for newer panels.
+- `firmware/src/gn_easy.c`: REC's light flashes at most twice a second (armed: once; counting in: twice, was five times).
+- The image floor goes from 16,384 to 15,360 B to make room (the image had 8 B left under `max:image`).
+- Not tested on hardware. Before a release: install, save, power off, update and return to stock, on an FM-1 of each chip.
+- Return to the official V16 (upstream 5044cce3) was tried and taken out: it edits `tools/fm1_install.py`, which the start and
+  install check holds to v1.0.1's bytes. It belongs in the installer page and the phone app, or needs its own approved lines.
+
+## V2: the engine's speed (2026-12-30)
+
+V1 played its own demo songs past the synth's budget (NIGHT BUS 126 % on average, 149 % at its top: late audio, notes
+dropped). V2 plays the same samples for a fraction of the time. Nothing in the sound changed: every step below was
+held against the released engine or upstream's own path, sample by sample.
+
+- **The core renders blocks** (gnomad-core, "turbo 1"): each voice, effect and mix stage works on up to 32
+  frames between two events instead of one frame at a time, and exact divisions became exact multiplications. Proof in
+  that repository: its tests, and random scenes against the released core.
+- **The hot loops run from RAM** (`GN_CORE_RAM`, `gn_core.c`; 0 = from flash): the core marks its leaf loops `GC_HOT`
+  and calls them through `GC_FAR`; here they are `RAMFN` and `FL_FAR` (`hal/fm1_flash.h`). A RAM loop contains no call
+  (`tools/build.py` checks it), so its helpers are always inlined.
+- **No work on silence** (`GN_LEAN`, `gn_size_flags.h`; 0 = upstream's path): with every Felucca engine out of the build
+  (`GN_ONLY`) a part's own buffer is always 0, the chorus bus has no input, the delay and the reverb have one from the
+  FX layer's THROW alone, and the mix is mono. `gn_lean_voice.c` runs a part's bend, LFO and tokens only;
+  `gn_lean.c` runs the buses from the first THROW until their output and the delay's line have been one constant for
+  longer than the longest line, then holds that value, and works the master out once for both sides, from RAM.
+  `tests/gn_lean_test.c` (in `run_fork_tests.sh`): the same random music through both paths, bit for bit. A build that
+  keeps a Felucca engine has upstream's path, and upstream's own tests never see this one.
+- **The drums' loops are scheduled by hand** (gnomad-core 1f7942d, `src/drum_pi32.h`, written by that repository's
+  `tools/drum_pi32_gen.py`): every per-sample loop of `drums.c` in pi32 assembly, Bright and Level in one pass. Proof
+  there: each of the sixteen loops against its C on 18,015 random blocks, whole hits of all sixteen models, and here the
+  five demo songs, every block of the converter's buffer the same as with the C loops.
+- **A song switch is spread over several blocks** (`gn_grooves.c gn_gv_load`, `seq.c`). It did everything in the block of
+  the new song's first notes: the old notes' ends, the last new sound, its controls' ramps (HEAD NOD: 101 % of a sound
+  block at worst, offline). Now the old song's notes end when the load begins, no step plays while the main loop loads, and
+  the new song starts on its step 0 once its sounds are with the core (`gn_gv_settle`, below). The core no longer reseals the working records after a knob (gnomad-core 308f1ae: nothing
+  read that CRC). `tests/gn_kids_test.c` holds the order, STOP in the quiet, and step 0 on every track.
+- **A song's first notes come in the last block of a half** (`seq_last`; `audio.c`, `seq.c`). On the synth 14 of 50 starts were
+  late: the first notes of four parts, the mixer's glides to the new levels and what still rang from SKY GARDEN fell into
+  one half (3.23 ms of 2.90). Now a start waits for the last of its half's four blocks, so the half has one block of all that
+  and three before it; and a song started from silence is quiet while it loads, as one started over another already was
+  (`gn_gv_load` asks for the quiet in both cases). Offline at the synth's own speed: 0 late of 100. From its start on a song is the same sample by sample as before for the same start
+  block; from silence the levels have arrived before the first note instead of during it. `tests/gn_kids_test.c` holds the
+  wait.
+- **A song's first notes with its own settings** (picked by ear, 2026-12-30; `gn_grooves.c
+  gn_gv_settle`). A song's sounds started as their records are stored, and the knobs, pages and echo time the
+  song sets reached the core after the first step, a batch a track a main-loop pass (42 ms after it on average, 139 at
+  most). Now the load sends them, the old song already quiet, and asks for the start when nothing is left to send
+  (50 ms at most; 31 the longest seen), so nothing is left to settle after it and the start waits for no more than the
+  last block of its half. The first notes sound as the rest of the song does. From the first contact of a PRESETS click to the
+  first note, offline at the synth's own speed: 45 ms on average (200 switches), was 36; and the first notes no longer share their half
+  with the knobs' moves (the worst half of 100 starts 2.39 ms, was 2.61). `tests/gn_kids_test.c`: nothing waits or is left to post when the start is asked for.
+  Two approved pictures of a playing loop (`gn_screens_kids/list_eng.txt`) are a few ms further on: the code before it with
+  a 4 ms pause at the load draws the same bytes.
+- **Less housekeeping a block** (`GN_ONLY` alone): the values a switched engine's fade would read are not kept (`voice.c`: no
+  such fade in this build), the ended notes' tokens are swept only when a slot went quiet (`gn_lean_voice.c gn_loose`), and
+  the core's block is searched for silence only while no voice sounds. Half a point of every song. `tests/gn_kids_test.c`
+  looks at every sound block it plays (2.3 million): no quiet slot keeps a token.
+- **The saved mark's fingerprint lets the audio interrupt in** (`gn_state.c gn_music_sig`): it is held off for one setting
+  at a time, not for the whole pass (0.26 ms every fourth frame). `tests/gn_ux_test.c` changes every byte of the music
+  in the middle of a pass and holds the next pass to the held-off one's value.
+- **A trap in this assembler**: `ifs (rA > 4096)`, the signed compare with an immediate, is assembled as the unsigned one
+  without a word. `>=`, `<=` and compares of two registers are right. Read the listing after writing any `ifs`.
+
+## V2: the creature's frames (2026-12-30)
+
+On the synth the creature moved at 5 to 22 frames a second while a song played. A frame's time is the main loop's work over
+the share of the chip the sound leaves it, and a third to a half of that work was waiting for the panel's link.
+
+- **The link runs while the sound is worked out** (`lcd.c`, `LCD_QUEUE`): the WILD page's windows go into a queue (a ring of
+  13,440 pixels in the canvas), and the next one is started when the link is free: from the drawing (`lcd_pump`, a shape at a
+  time) and from the audio interrupt, twice in each 32-frame block (`gn_lean.c`, `GN_PUMP`). The interrupt never waits for
+  a transfer: it asks the clock whether the running one is over. It costs the sound about 0.6 % of the chip (offline). The pins and
+  SPI1 are touched by nothing else that runs in an interrupt, and by nothing else on port C after the codec's start.
+  `tests/gn_lcd_queue_test.c` holds the panel's picture with the interrupt at random points.
+- **The same picture for less**: a stroke's pixels take a square root only on the edge (`gn_gfx.c gx_capsule`), a shape keeps
+  its row's sides for the next row and is turned away before its outline is tried (`gn_wild.c wl_shape`). Not one pixel
+  differs. The big sung word alone has its curves cut in pieces twice as long (`gx.big`): some
+  400 of its edge pixels a frame differ, by 4 of 31 shades at most.
+- `wl_px_ns` and `lcd_tpx` hold the link's speed: a build or a lab poke for a faster link sets both.
+
+## V2: room in the image (2026-12-30)
+
+The image had 8 B left under 535,000. Felucca's own pages are closed in this build (`GN_KIDS`), but their icons were still
+in it: 125 cells of 12 px and 51 of 16 px, of which the MENU, the calibration and the REC mark draw one and seven. The
+generator writes those eight as tables of their own and `icons.c` reads them: 14.7 KB less, no picture changed. **A page that
+wants another icon adds its name to `KIDS` in `tools/gen_aa_icons.py`**: one that is not there draws nothing, and
+`tests/gn_kids_test.c` holds the eight.
+
+## V2: VOWEL on every key (2026-12-30)
+
+Easy's Gnome sang a syllable of its own on each key (TALK 12), so VOWEL started from that key's vowel and had no way left on
+one side: on D, G and G# (EE already) nothing upwards, on E and A (OO already) nothing downwards. So every key starts
+on AH and VOWEL goes from OO to EE on all twelve. `gn_easy.c gn_sound_put` loads him with TALK 0 (`GN_KIDS`), which is the
+record's own vowel, AH, on every key; the core and its records are as they were. It is the same sound, sample for sample, as syllable
+setting 13 (P20 13, "ah" on every key), without a value more on TALK. A song saved before it carries TALK 12: `gn_core_adv.c
+gna_want` reads that as 0 for the GNOME engine. The word on the creature's page is read from the core (`wl_vowel`), so it is the vowel
+sung. The other 56 sounds: the same samples as before, CHOIR's too. `tests/gn_kids_test.c` holds all twelve keys at the bottom, the
+middle and the top of the knob.
+
+## V2: the notes' colours (2026-12-30)
+
+Each note has a colour of its own, everywhere on the creature's page: C white, D green, E yellow, F blue, G red, A maroon, B light blue.
+A sharp is half way between its two neighbours; A# alone is moved,
+to a lilac: half way is a grey, 8 from F# for green-weak eyes, now 17. C FFFFFF, C# 8FD1A5, D 1FA34A, D# 8DB52D, E FBC70F, F 2352E6,
+F# 89408A, G EE2E2E, G# B6202B, A 7D1128, A# A878B0, B 7CCBF5. The nearest two are G and G#, 13.3 apart (CIEDE2000, in the panel's
+16 bits; C and C# were 8.5 before), then G# and A, 14.0.
+
+- **The sky** is chosen note by note, not by the order of the keys: golden for F, F#, A# and B, blue for the others (`WL_GOLD`).
+- **The sun** behind him has a colour for each note (`WL_SUN`), far from the note's and every one equally bright (0.42 of white). It is a
+  third of the glass; the old ones, across the colour wheel, went from 0.29 to 0.73.
+- **Fast notes**: a sky that is not the note's own kind waits until the last such change is 600 ms old (`WL_GOLD_MS`); a note held on gets its
+  own sky then. No sky is ever white. C six times a second: the whole picture's brightness steps by 0.026 at most within 100 ms;
+  before, B by 0.030. Two notes in turn six times a second: at most 3 general flashes a second (4.5 before); eight times: 4.5 (5.5
+  before). White against a dark note is the largest step, C with F 0.18 (E with A, before, 0.12): that is he himself.
+- **White on white**: his eyes, teeth, balls and bubbles have their ink outlines. The sheet of a song is a warm grey (`WL_SHEET`), so a C is a
+  white note on it and a long note's hole is not; C's played step is a white stripe. Names on dark colours (F, F#, G#, A) are white
+  (`WL_LETTER`): every name has a contrast of 4 to 1 or more.
+- **His own colour**, before the first note and at the drums, stays the orange he had (`WL_OWN`): it is no note's colour now.
+- D, F and A together are not brown: his body is the notes held, a stripe each, and one colour would hide them.
+
+## V2: chords on the Gnome, and the name (2026-12-31)
+
+- **Chords.** GNOME, the sound free play opens with, had one voice: a chord on it was its newest key. In V2 (`GN_KIDS`) it
+  has many (`gn_state.c`), as the other 56 sounds had already; LASER and 8-BIT ARP step through a chord by design. A song
+  saved before keeps the old setting in its slot: loaded, its Gnome is given many voices too (`gn_easy.c gn_reclaim`).
+- **Eight of the Gnome's voices at once.** One costs about 8 % of the time a block has (counted offline, the emulator at the
+  synth's clock), and a chord struck again sounds over the last one as that rings out: with all twelve voices his, 112 %.
+  `GC_GNOME_VOICES` 8 (`gn_size_flags.h`; the core's option, gnomad-core f3fd049) gives a new note the quietest ringing
+  voice of his. Chords of 5, 6 and 8 keys struck again and again, ECHO and SPACE at the top, the creature on screen: 82 %,
+  82 % and 90 % at most, none late. Every other sound is as before.
+- **The name.** The splash says `SYNTH V2`, the USB port and ABOUT `Gnomad Synth V2`: one digit in each of the two protected
+  lines of the Branding rounds above, the approved lines in `gn_protected.py` with them; V1's no longer pass.
+- **SAVED.** Should flash not take the record of which slot the song is in, the screen says `PRESS SAVE AGAIN / OR IT MAY NOT
+  OPEN` (it named Easy, which V2 does not have).
+- `tests/gn_kids_test.c`: three keys give three voices and five give five on each sound but the two arpeggios, the creature
+  shows them all; a song saved before; the eight voices; SAVE says SAVED.
+
+## V2: the release (2026-12-31)
+
+- **Its own number.** The package and the synth answer `FM-1_466623` (GNOMAD on a phone's keys), not Felucca's development
+  number `FM-1_900`: an installer, the phone app and the Firmware Hub tell the two apart by it. `GN_FM1_ID` in
+  `firmware/src/gn_hooks.h` is the one place it is written. `tools/build.py` is upstream's, so **`tools/gn_build.py` builds
+  Gnomad**: the same steps with this number and the name `GNOMAD V2.0` (`GN_RELEASE`). The update loader is Felucca
+  1.0.1's released one and still answers `ota-FM-1_900` while it writes, so an interrupted install goes on as before.
+- **The same bytes any day**: ABOUT's date was the compiler's. `tools/gn_build.py` gives a release its own (`GN_RELEASE_DATE`); a
+  build with a `--name` of yours has the day it was built.
+- **One command installs it**: `tools/gn_install.py` is `tools/fm1_install.py` (upstream's bytes) with Gnomad's port name added to
+  the ones it looks for. Alone it writes Gnomad over another firmware and then says the FM-1 did not come back; with
+  `--port Gnomad` it does not find the loader of an install that was cut off. `tests/gn_install_test.py`: the simulated synth.
+- `tools/gen_factory_pcm.py`: the core's script that makes `tine.pcm`, `string.pcm` and `knocks.pcm` from sums of sine waves and
+  filtered noise. `--check` makes them again and compares.
+- `web/make_site.py`, its test, `.github/ci/build_info.py` and `gn_release_site.py` accept the number.
+- **Three more bodies** for the creature are in `gn_wild.c` behind one switch, `WL_BOD` (1 a gnome who is all hat, 2 a gnome whose beard is
+  the sound, 3 a squeezebox); 0, the one he has, is the release's, and the others leave nothing in its image.

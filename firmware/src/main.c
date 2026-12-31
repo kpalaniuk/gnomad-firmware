@@ -134,7 +134,7 @@ static void fm1_main(void)
     lcd_init();
     lcd_fill(0, 0, 240, 240, T_BG);
     draw_text_box(0, 94, 240, &AF_L, "GNOMAD", T_THEME, 1);
-    draw_text_box(0, 134, 240, &AF_S, "SYNTH V1", T_MID, 1);
+    draw_text_box(0, 134, 240, &AF_S, "SYNTH V2", T_MID, 1);
     if (felucca_dbg.magic != DBG_MAGIC) {
         memset(&felucca_dbg, 0, sizeof felucca_dbg);
         felucca_dbg.magic = DBG_MAGIC;

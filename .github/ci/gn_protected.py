@@ -31,14 +31,14 @@ ALLOW = {
         (b'    draw_text_box(0, 94, 240, &AF_L, "FELUCCA", T_THEME, 1);',
          b'    draw_text_box(0, 94, 240, &AF_L, "GNOMAD", T_THEME, 1);'),
         (b'    draw_text_box(0, 134, 240, &AF_S, "MULTI-ENGINE SYNTH", T_MID, 1);',
-         b'    draw_text_box(0, 134, 240, &AF_S, "SYNTH V1", T_MID, 1);'),
+         b'    draw_text_box(0, 134, 240, &AF_S, "SYNTH V2", T_MID, 1);'),
     ],
-    "firmware/src/usb.c": [         # the app's manufacturer "Gnomad" (round V1.6) and product "Gnomad Synth V1" (round G)
+    "firmware/src/usb.c": [         # the app's manufacturer "Gnomad" (round V1.6) and product "Gnomad Synth V2" (round G; V2's digit)
         (b"static const uint8_t STR2[] = {16, 3, 'F', 0, 'e', 0, 'l', 0, 'u', 0, 'c', 0, 'c', 0, 'a', 0};",
          b"_Pragma(\"pop_macro(\\\"STR1\\\")\") "
          b"static const uint8_t GN_STR1[] = {14, 3, 'G', 0, 'n', 0, 'o', 0, 'm', 0, 'a', 0, 'd', 0}, "
          b"STR2[] = {32, 3, 'G', 0, 'n', 0, 'o', 0, 'm', 0, 'a', 0, 'd', 0, ' ', 0, 'S', 0, "
-         b"'y', 0, 'n', 0, 't', 0, 'h', 0, ' ', 0, 'V', 0, '1', 0};"),
+         b"'y', 0, 'n', 0, 't', 0, 'h', 0, ' ', 0, 'V', 0, '2', 0};"),
     ],
 }
 APP_ONLY = {"firmware/src/usb.c"}          # its approved lines only in the app's branch of #ifdef FELUCCA_LOADER

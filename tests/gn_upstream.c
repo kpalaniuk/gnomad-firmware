@@ -14,6 +14,7 @@
 #ifndef GN_UPSTREAM_TEST
 #error "GN_UPSTREAM_TEST: the upstream test's source, e.g. \"regress.c\""
 #endif
+#define GN_KIDS 0                /* Felucca's own pages in (V2 leaves them out) */
 #define GN_START_EASY 0          /* upstream's start: Advanced, upstream's palette (gn_hooks.h) */
 #include "../firmware/src/gn_hooks.h"
 #include GN_UPSTREAM_TEST

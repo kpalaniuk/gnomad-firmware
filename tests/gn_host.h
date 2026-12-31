@@ -39,6 +39,10 @@ static uint32_t host_slots[3u * 0x14000u / 4u];          /* USR1..3 (zero: empty
  * before its power-on, so a case that enters Easy by the hold starts in Advanced as before */
 static int host_start_easy;
 #define GN_START_EASY host_start_easy
+/* V1's build unless a test says otherwise (gn_kids_test.c and gn_wild_render.c are V2's) */
+#ifndef GN_KIDS
+#define GN_KIDS 0
+#endif
 #include "../firmware/src/gn_hooks.h"                   /* the fork's flag and hook declarations: before seq.c */
 #define main hostsim_main
 #include "hostsim.c"
@@ -113,6 +117,9 @@ static void lcd_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint1
     host_lcd_px += (uint64_t)w * h;
     host_lcd_blits++;
 }
+static void lcd_pump(void) {}                             /* lcd.c's queue: here each window is on the panel at once */
+static uint16_t *lcd_take(uint16_t *ring, uint32_t size, uint32_t n) { if (n > size) abort(); return ring; }
+static void lcd_give(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *p) { lcd_blit(x, y, w, h, p); }
 static struct { uint32_t stage; } felucca_dbg;
 
 /* the editor's SysEx path (tests/editor_test.c) */
@@ -253,6 +260,9 @@ static void host_audio_us(uint64_t us)
         uint32_t i;
         owed -= CTL;
         mix_block(out, CTL);
+#ifdef HOST_BLOCK
+        HOST_BLOCK();                                   /* (a test's own look at every sound block) */
+#endif
         for (i = 0; host_usb_cap && i < CTL && host_usb_n < host_cap_max; i++)
             host_usb_cap[host_usb_n++] = out[2u * i];    /* (audio.c audio_block: uac_tap, then gn_click) */
         gn_click(out, CTL);

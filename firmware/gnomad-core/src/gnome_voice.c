@@ -12,6 +12,14 @@
 #include "gc_internal.h"
 #define GC_TABLES_DEFINE_GNOME
 #include "tables.h"
+#if defined(__PI32V2__) && !defined(GC_C_ONLY)
+#include "prims_pi32.h"
+#define GC_GNOME_ASMS 1
+#define GC_GNOME_ASM(x) x
+#else
+#define GC_GNOME_ASMS 0
+#define GC_GNOME_ASM(x)
+#endif
 
 #define Q30 1073741824LL
 #define SCOOP_FRAMES 1323u
@@ -196,180 +204,333 @@ int32_t gc_gnome_scoop(int32_t sc, uint32_t t) {
   return sc < 0 ? sc + mag : sc - mag;
 }
 
-/* One Gnome sample. ctl = Level, Bright, Wobble, Echo, Space, Chorus. */
-int32_t gc_gnome_render(gc_voice *v, const uint16_t *ctl, uint32_t *sat) {
+/* Control tick: LFO, vowel, pitch (exact caches). */
+static void gn_tick(gc_voice *v, uint32_t bright, uint32_t wobble) {
   gc_gnome_state *s = &v->u.gn;
   const uint16_t *p = v->p;
-  int32_t noise = gc_noise(&v->h.rng); /* one draw per frame */
-  int32_t x, z, y, f[3], post = 0;
-  uint32_t inc, m;
-  uint16_t env;
-  unsigned i;
+  int32_t lfo = gc_sin32(s->lfo);
+  int32_t motion = gc_Rwk(128u, wobble, lfo); /* R(128*P6*sin,65535*32767) */
+  /* vibrato R(D*P6*sin,65535*32767), D = P23 or the 1.1 law's 20 cents */
+  int32_t vib = gc_Rwk(p[23] ? (uint32_t)p[23] : 20u, wobble, lfo);
+  /* Bright offset R((P5-32768)*256,32768): |n| < 2^23, 32-bit R. */
+  int32_t bo = gc_Rp2s(((int32_t)bright - 32768) * 256, 15u);
+  /* gesture position min(t*P21, 2^20); P21 = 0: done at once */
+  uint32_t pos = p[21] == 0u ? GN_GLIDE_END : (uint32_t)s->t * p[21];
+  int32_t base = p[12], cents;
+  uint32_t vowel;
+  if (pos > GN_GLIDE_END) {
+    pos = GN_GLIDE_END;
+  }
+  if (s->syl != 0xffu) { /* syllable glide L(v0,v1,pos,2^20) + P12-512 */
+    const uint16_t *sv = gn_syl_v[s->syl];
+    base += sv[0] - 512 + (int32_t)gc_Rp2((int64_t)(sv[1] - sv[0]) * pos, 20u);
+  }
+  vowel = (uint32_t)gc_clampi(base + bo + s->chatter + motion, 0, 1024);
+  /* Tune + vibrato + Scoop + Bend R(P22*(2^20-pos),2^20); |.| <= 5000 */
+  cents = gc_s16(p[10]) + vib + gc_gnome_scoop(gc_s16(p[18]), s->t);
+  if (p[22] != 0u) {
+    cents += (int32_t)gc_Rp2((int64_t)gc_s16(p[22]) * (GN_GLIDE_END - pos), 20u);
+  }
+  if (cents != s->pkey) { /* exact cache: X(I[key],cents) of an integer key */
+    s->pkey = (int16_t)cents;
+    s->inc = gc_cap_inc(gc_X(gc_note_inc[v->h.key], cents));
+  }
+  if (vowel != s->ckey_v) {
+    gn_coeffs(vowel, gc_s16(p[13]), s->ca, s->bw); /* exact cache */
+    s->ckey_v = (uint16_t)vowel;
+  }
+  s->lfo += (uint32_t)GC_KRATE * s->lfo_inc;
+}
 
-  if (gc_ktick(&v->h)) { /* control tick: LFO, vowel, pitch (exact caches) */
-    int32_t lfo = gc_sin32(s->lfo);
-    int32_t motion = gc_Rwk(128u, ctl[2], lfo); /* R(128*P6*sin,65535*32767) */
-    /* vibrato R(D*P6*sin,65535*32767), D = P23 or the 1.1 law's 20 cents */
-    int32_t vib = gc_Rwk(p[23] ? (uint32_t)p[23] : 20u, ctl[2], lfo);
-    /* Bright offset R((P5-32768)*256,32768): |n| < 2^23, 32-bit R. */
-    int32_t bo = gc_Rp2s(((int32_t)ctl[1] - 32768) * 256, 15u);
-    /* gesture position min(t*P21, 2^20); P21 = 0: done at once */
-    uint32_t pos = p[21] == 0u ? GN_GLIDE_END : (uint32_t)s->t * p[21];
-    int32_t base = p[12], cents;
-    uint32_t vowel;
-    if (pos > GN_GLIDE_END) {
-      pos = GN_GLIDE_END;
-    }
-    if (s->syl != 0xffu) { /* syllable glide L(v0,v1,pos,2^20) + P12-512 */
-      const uint16_t *sv = gn_syl_v[s->syl];
-      base += sv[0] - 512 + (int32_t)gc_Rp2((int64_t)(sv[1] - sv[0]) * pos, 20u);
-    }
-    vowel = (uint32_t)gc_clampi(base + bo + s->chatter + motion, 0, 1024);
-    /* Tune + vibrato + Scoop + Bend R(P22*(2^20-pos),2^20); |.| <= 5000 */
-    cents = gc_s16(p[10]) + vib + gc_gnome_scoop(gc_s16(p[18]), s->t);
-    if (p[22] != 0u) {
-      cents += (int32_t)gc_Rp2((int64_t)gc_s16(p[22]) * (GN_GLIDE_END - pos), 20u);
-    }
-    if (cents != s->pkey) { /* exact cache: X(I[key],cents) of an integer key */
-      s->pkey = (int16_t)cents;
-      s->inc = gc_cap_inc(gc_X(gc_note_inc[v->h.key], cents));
-    }
-    if (vowel != s->ckey_v) {
-      gn_coeffs(vowel, gc_s16(p[13]), s->ca, s->bw); /* exact cache */
-      s->ckey_v = (uint16_t)vowel;
-    }
-    s->lfo += (uint32_t)GC_KRATE * s->lfo_inc;
-  }
-  inc = s->inc;
-  {
-    /* L(saw,noise,Breath,65535) = saw + G(noise-saw, Breath): the result lies
-     * between saw and noise (S16), |noise-saw| <= 65535, so gc_Gs. */
-    int32_t saw = gc_saw_at(s->bank, s->ph);
-    if (p[27] != 0u) {
-      /* Softness: one-pole tilt of the voiced source, coefficient
-       * k=16384-G(P27,15500) in Q14 (|saw-slp|*k < 2^30). */
-      int32_t k = 16384 - gc_Gs(p[27], 15500u);
-      s->slp = (int16_t)(s->slp + gc_Rp2s((saw - s->slp) * k, 14u));
-      saw = s->slp;
-    } else {
-      s->slp = (int16_t)saw;
-    }
-    x = saw + gc_Gs(noise - saw, p[14]);
-    if ((p[26] | p[24]) != 0u) {
-      /* Breath that sits under the voice (G4): noise low-passed by one pole
-       * (k=1/4, about 2 kHz), gated by the glottal cycle (a triangle of the
-       * saw phase, so it is pitched and fuses with the voice), added to the
-       * excitation without lowering the voiced part, so the formants shape
-       * it like the vowel. */
-      s->alp = (int16_t)(s->alp + gc_Rp2s((noise - s->alp) * 16384, 16u));
-      if (p[26] != 0u) {
-        uint32_t h = s->ph >> 16;
-        uint32_t tri = h < 32768u ? 2u * h : 2u * (65535u - h);
-        x += gc_Gs(gc_Gs(s->alp, tri), p[26]);
-      }
-      if (p[24] != 0u) {
-        /* Consonant onset (G5): flavour from the syllable (d without one),
-         * envelope ((L-t)/L)^2 over L frames. */
-        unsigned fl = s->syl == 0xffu ? (unsigned)GN_CD : gn_syl_c[s->syl];
-        if (s->t < gn_on_len[fl]) {
-          uint32_t e = ((uint32_t)(gn_on_len[fl] - s->t) * gn_on_rcp[fl]) >> 8;
-          int32_t c;
-          e = e > 65535u ? 65535u : e;
-          e = (uint32_t)gc_Gs((int32_t)e, e);
-          if (fl == GN_CK) { /* bright: the noise above the one-pole */
-            post = gc_Gs(gc_Gs(noise - s->alp, e), p[24]);
-          } else {
-            c = fl == GN_CB ? s->alp : gc_Rp2s(s->alp + noise, 1u);
-            x += gc_Gs(gc_Gs(c, e), p[24]);
-          }
-        }
-      }
-      x = gc_clampi(x, -32768, 32767);
-    }
-    if (p[15] != 0u) {
-      /* growl gain 65535-R(P15*(32767+sin32(sub)),4*32767): n < 2^32 and
-       * n+65534 < 2^32; R = floor(floor((n+65534)/4)/32767) with z=a*32768+b
-       * = a*32767+(a+b), a+b < 2^16. Growl 0 is gain 65535, G identity. */
-      /* With a Growl rate (P25 != 0, G7) the depth is twice the 1.1 law's:
-       * 65535-R(P15*(32767+sin32(sub)),2*32767), a full chop at P15 65535
-       * (zz = floor((n+32767)/2), the same fold by 32767 follows). */
-      uint32_t n = (uint32_t)p[15] * (uint32_t)(32767 + gc_sin32(s->sub));
-      uint32_t zz = p[25] != 0u ? (n + 32767u) >> 1 : (n + 65534u) >> 2;
-      uint32_t a = zz >> 15, t = a + (zz & 0x7fffu);
-      uint32_t q = a + (t >= 32767u ? 1u : 0u) + (t >= 65534u ? 1u : 0u);
-      x = gc_Gs(x, 65535u - q);
-    }
-    if (ctl[1] != 32768u) {
-      /* Bright tilt of the excitation (G2), on the shared history x1: below
-       * the centre a one-pole low-pass x1+G(x-x1,k), k=0.08+0.92u (u =
-       * Bright/32768); above it a high shelf x+G(x-x1,k), k up to 0.6 (about
-       * +12 dB at the top). Both are the identity at 32768. */
-      uint32_t b = ctl[1];
-      if (b < 32768u) {
-        x = s->x1 + gc_Gs(x - s->x1, 6554u + (uint32_t)gc_Gs(58981, 2u * b));
-      } else {
-        x = gc_clampi(x + gc_Gs(x - s->x1, (uint32_t)gc_Gs(52428, 2u * (b - 32768u))),
-                      -32768, 32767);
-      }
-    }
-  }
-  {
-    /* Resonators: x-x2 is S16 and y1, y2 are S18, so every product is a
-     * 32x32 multiply; |acc| < 2^51 and R(acc,2^30) fits int32 before S18. */
-    int32_t dx = x - s->x2;
-    for (i = 0; i < 3u; i++) {
-      int64_t acc = (int64_t)gn_btab[s->bw[i]] * dx + (int64_t)s->ca[i] * s->y[i][0] -
-                    (int64_t)gn_dtab[s->bw[i]] * s->y[i][1];
-      f[i] = gc_S18i((int32_t)gc_Rp2(acc, 30u), sat);
-      s->y[i][1] = s->y[i][0];
-      s->y[i][0] = f[i];
-    }
-  }
-  s->x2 = s->x1;
-  s->x1 = (int16_t)x;
-  {
-    /* weighted sum of three S18 sections: |.| < 2^20, int32. Bright tilt
-     * (G2): at 32768 the 1.1 weights 1, 0.75, 0.25+Smile/2; below it F2 and
-     * F3 fall by g=0.1+0.9u and g^2 (u=Bright/32768); above it F1 falls to
-     * 0.35 while F2 rises to 1.5 and F3 to 2 (u=(Bright-32768)/32768). */
-    uint32_t w2 = 16384u + ((uint32_t)p[17] + 1u) / 2u, b = ctl[1];
-#ifdef GN_NO_TILT
-    b = 32768u;
-#endif
-    if (b == 32768u) {
-      z = f[0] + gc_G(f[1], 49152u) + gc_G(f[2], w2);
-    } else if (b < 32768u) {
-      uint32_t g = 6554u + (uint32_t)gc_Gs(58981, 2u * b);
-      z = f[0] + gc_G(f[1], (uint32_t)gc_Gs(49152, g)) +
-          gc_G(f[2], (uint32_t)gc_Gs(gc_Gs((int32_t)w2, g), g));
-    } else {
-      uint32_t u = 2u * (b - 32768u), h2 = (w2 + 1u) >> 1;
-      z = gc_G(f[0], 65535u - (uint32_t)gc_Gs(42598, u)) +
-          2 * gc_G(f[1], 24576u + (uint32_t)gc_Gs(24576, u)) +
-          2 * gc_G(f[2], h2 + (uint32_t)gc_Gs((int32_t)(65535u - h2), u));
-    }
-    z = gc_S18i(z + post, sat);
-  }
-  /* Trim 4/1 (SPEC/02, D11/D16), then ADSR, velocity, Level (one sign, the
-   * magnitude through three gains), S15. */
-  env = gc_env_step(&s->env, p);
-  y = gc_S18i(4 * z, sat);
-  m = gc_Gm(gc_Gm(gc_Gm(y < 0 ? (uint32_t)0 - (uint32_t)y : (uint32_t)y, env),
-                  v->h.vel_gain),
-            ctl[0]);
-  y = m > 32767u ? (y < 0 ? -32768 : 32767) : (y < 0 ? -(int32_t)m : (int32_t)m);
-  s->ph += inc;
-  /* growl phase: the subharmonic R(inc,2), or P25*9739 (P25 in 0.1 Hz,
-   * 9739 = floor(2^32/441000)) for a low-rate flutter (G7) */
-  s->sub += p[25] != 0u ? (uint32_t)p[25] * 9739u : (inc + 1u) >> 1;
-  if (s->t < 65535u) {
-    s->t++;
-  }
-  if (s->env.stage == GC_ENV_IDLE) {
-    v->h.flags = 0; /* release complete: slot idle from the next sample */
-  }
+/* Softness: one-pole tilt of the voiced source, coefficient k in Q14
+ * (|x-y|*k < 2^30). Returns the state. */
+GC_HOT static int32_t gn_soft(int32_t *x, int32_t y, int32_t k, unsigned n) {
+  do {
+    y += gc_Rp2s((*x - y) * k, 14u);
+    *x++ = y;
+  } while (--n);
   return y;
 }
+
+/* Breath that sits under the voice (G4) and the consonant onset (G5). post
+ * receives what joins behind the resonators. */
+static void gn_breath(gc_voice *v, int32_t *x, const int32_t *noise, int32_t *post, unsigned n) {
+  gc_gnome_state *s = &v->u.gn;
+  const uint16_t *p = v->p;
+  uint32_t ph = s->ph, t = s->t;
+  int32_t alp = s->alp;
+  /* onset flavour from the syllable (d without one), over its L frames */
+  unsigned fl = s->syl == 0xffu ? (unsigned)GN_CD : gn_syl_c[s->syl], i;
+  for (i = 0; i < n; i++) {
+    /* noise low-passed by one pole (k=1/4, about 2 kHz), gated by the
+     * glottal cycle (a triangle of the saw phase, so it is pitched and fuses
+     * with the voice), added to the excitation without lowering the voiced
+     * part, so the formants shape it like the vowel */
+    int32_t w = x[i];
+    alp += gc_Rp2s((noise[i] - alp) * 16384, 16u);
+    post[i] = 0;
+    if (p[26] != 0u) {
+      uint32_t h = ph >> 16;
+      uint32_t tri = h < 32768u ? 2u * h : 2u * (65535u - h);
+      w += gc_G15(gc_G15(alp, tri), p[26]);
+    }
+    if (p[24] != 0u && t < gn_on_len[fl]) { /* envelope ((L-t)/L)^2 */
+      uint32_t e = ((uint32_t)(gn_on_len[fl] - t) * gn_on_rcp[fl]) >> 8;
+      e = e > 65535u ? 65535u : e;
+      e = (uint32_t)gc_Gs((int32_t)e, e);
+      if (fl == GN_CK) { /* bright: the noise above the one-pole */
+        post[i] = gc_Gs(gc_Gs(noise[i] - alp, e), p[24]);
+      } else {
+        int32_t c = fl == GN_CB ? alp : gc_Rp2s(alp + noise[i], 1u);
+        w += gc_Gs(gc_Gs(c, e), p[24]);
+      }
+    }
+    x[i] = gc_clampi(w, -32768, 32767);
+    ph += s->inc;
+    t += t < 65535u;
+  }
+  s->alp = (int16_t)alp;
+}
+
+/* Growl gain 65535-R(P15*(32767+sin32(sub)),4*32767): n < 2^32 and n+65534 <
+ * 2^32; R = floor(floor((n+65534)/4)/32767) with z=a*32768+b = a*32767+(a+b),
+ * a+b < 2^16. With a Growl rate (P25 != 0, G7) the depth is twice the 1.1
+ * law's: 65535-R(P15*(32767+sin32(sub)),2*32767), a full chop at P15 65535
+ * (zz = floor((n+32767)/2), the same fold by 32767 follows). */
+GC_HOT static void gn_growl(int32_t *x, const int32_t *sn, uint32_t p15, unsigned twice,
+                            unsigned n) {
+  uint32_t add = twice ? 32767u : 65534u;
+  unsigned sh = twice ? 1u : 2u;
+  do {
+    uint32_t zz = (p15 * (uint32_t)(32767 + *sn++) + add) >> sh;
+    uint32_t a = zz >> 15, t = a + (zz & 0x7fffu);
+    a += t >= 32767u;
+    a += t >= 65534u;
+    *x = gc_G15(*x, 65535u - a);
+    x++;
+  } while (--n);
+}
+
+/* Bright tilt of the excitation (G2) on the shared history h = x1. Below the
+ * centre a one-pole low-pass h+G(x-h,k), k=0.08+0.92u (u = Bright/32768);
+ * above it a high shelf x+G(x-h,k), k up to 0.6 (about +12 dB at the top).
+ * Both are the identity at 32768. */
+GC_HOT static void gn_tilt_lo(int32_t *x, int32_t h, uint32_t k, unsigned n) {
+  k = gc_g32(k);
+  do {
+    int32_t d = *x - h;
+    int32_t m = (int32_t)(((uint64_t)(uint32_t)(d < 0 ? -d : d) * k + 0x80008000u) >> 32);
+    h += d < 0 ? -m : m;
+    *x++ = h;
+  } while (--n);
+}
+GC_HOT static void gn_tilt_hi(int32_t *x, int32_t h, uint32_t k, unsigned n) {
+  k = gc_g32(k);
+  do {
+    int32_t v = *x, d = v - h;
+    int32_t m = (int32_t)(((uint64_t)(uint32_t)(d < 0 ? -d : d) * k + 0x80008000u) >> 32);
+    v += d < 0 ? -m : m;
+    v = v > 32767 ? 32767 : v;
+    h = v < -32768 ? -32768 : v;
+    *x++ = h;
+  } while (--n);
+}
+
+/* One resonator: f = S18(R(b*dx + a*y1 - d*y2, 2^30)); dx is S16 and y1, y2
+ * are S18, so |acc| < 2^51 and R fits int32 before S18. */
+GC_HOT static void gn_reson(int32_t *y, const int32_t *dx, int32_t *f, const int32_t *abd,
+                            unsigned n, uint32_t *sat) {
+  GC_GNOME_ASM(if (!pra_reson(y, dx, f, abd, n)) return;)
+  int32_t y1 = y[0], y2 = y[1], ka = abd[0], kb = abd[1], kd = abd[2];
+  uint32_t trips = 0;
+  do {
+    int64_t acc = (int64_t)kb * *dx++ + (int64_t)ka * y1 - (int64_t)kd * y2;
+    int32_t v = (int32_t)((acc + (1 << 29) + (acc >> 63)) >> 30);
+    y2 = y1;
+    if ((uint32_t)v + 262144u >= 524288u) { /* S18, counted */
+      v = v < 0 ? -262144 : 262143;
+      trips++;
+    }
+    y1 = v;
+    *f++ = v;
+  } while (--n);
+  y[0] = y1;
+  y[1] = y2;
+  *sat += trips;
+}
+
+/* z = S18(4*S18(w1*f1 + w2*f2 + w3*f3 + post)): weights w[0..2] as gains
+ * (65535 = 1); dbl doubles the second and third terms. The section outputs
+ * follow each other GC_SUB words apart. */
+GC_HOT static uint32_t gn_sum(int32_t *z, const int32_t *f, const uint32_t *w,
+                              unsigned dbl, unsigned n) {
+#if GC_GNOME_ASMS
+  {
+    unsigned m0 = n; /* t = b*w1 + c*w2 (doubled) + a*w0, then the trim */
+    int32_t t[GC_SUB];
+    mxa_gain(t, f + GC_SUB, w[1], n, 1);
+    mxa_gain(t, f + 2 * GC_SUB, w[2], n, 0);
+    if (dbl) {
+      mxa_add(t, t, n, 0);
+    }
+    if (w[0] == 65535u) {
+      mxa_add(t, f, n, 0);
+    } else {
+      mxa_gain(t, f, w[0], n, 0);
+    }
+    if (!pra_trim4(z, t, n)) {
+      return 0;
+    }
+    do { /* a clamp acts: z as it was, then the exact form */
+      n--;
+      z[n] = (z[n] >> 2) - t[n];
+    } while (n);
+    n = m0;
+  }
+#endif
+  uint32_t g0 = gc_g32(w[0]), g1 = gc_g32(w[1]), g2 = gc_g32(w[2]), trips = 0;
+  do {
+    int32_t a = f[0], b = f[GC_SUB], c = f[2 * GC_SUB], m;
+    f++;
+    m = (int32_t)gc_Gw((uint32_t)(b < 0 ? -b : b), g1);
+    b = b < 0 ? -m : m;
+    m = (int32_t)gc_Gw((uint32_t)(c < 0 ? -c : c), g2);
+    b += c < 0 ? -m : m;
+    m = (int32_t)gc_Gw((uint32_t)(a < 0 ? -a : a), g0);
+    a = (a < 0 ? -m : m) + gc_shl(b, dbl) + *z;
+    if ((uint32_t)a + 262144u >= 524288u) {
+      a = a < 0 ? -262144 : 262143;
+      trips++;
+    }
+    a = gc_shl(a, 2u);
+    if ((uint32_t)a + 262144u >= 524288u) {
+      a = a < 0 ? -262144 : 262143;
+      trips++;
+    }
+    *z++ = a;
+  } while (--n);
+  return trips;
+}
+
+/* Bright tilt k of gn_tilt_* and the weights of the three sections. Bright
+ * tilt (G2): at 32768 the 1.1 weights 1, 0.75, 0.25+Smile/2; below it F2 and
+ * F3 fall by g=0.1+0.9u and g^2 (u=Bright/32768); above it F1 falls to 0.35
+ * while F2 rises to 1.5 and F3 to 2 (u=(Bright-32768)/32768). */
+static unsigned gn_weights(uint32_t smile, uint32_t b, uint32_t *w) {
+  uint32_t w2 = 16384u + (smile + 1u) / 2u;
+#ifdef GN_NO_TILT
+  b = 32768u;
+#endif
+  w[0] = 65535u;
+  w[1] = 49152u;
+  w[2] = w2;
+  if (b < 32768u) {
+    uint32_t g = 6554u + (uint32_t)gc_Gs(58981, 2u * b);
+    w[1] = (uint32_t)gc_Gs(49152, g);
+    w[2] = (uint32_t)gc_Gs(gc_Gs((int32_t)w2, g), g);
+  } else if (b > 32768u) {
+    uint32_t u = 2u * (b - 32768u), h2 = (w2 + 1u) >> 1;
+    w[0] = 65535u - (uint32_t)gc_Gs(42598, u);
+    w[1] = 24576u + (uint32_t)gc_Gs(24576, u);
+    w[2] = h2 + (uint32_t)gc_Gs((int32_t)(65535u - h2), u);
+    return 1u;
+  }
+  return 0u;
+}
+
+/* Excitation x (n frames, one Bright value) through tilt, resonators and
+ * weighted sum; z holds the onset part on entry, the trimmed sum after. */
+static void gn_filter(gc_gnome_state *s, uint32_t smile, uint32_t bright, int32_t *x, int32_t *z,
+                      unsigned n, uint32_t *sat) {
+  int32_t f[3 * GC_SUB], dx[GC_SUB], h1 = s->x1, h2 = s->x2;
+  uint32_t w[3];
+  unsigned i, dbl;
+  if (bright < 32768u) {
+    GC_FAR(gn_tilt_lo)(x, h1, 6554u + (uint32_t)gc_Gs(58981, 2u * bright), n);
+  } else if (bright > 32768u) {
+    GC_FAR(gn_tilt_hi)(x, h1, (uint32_t)gc_Gs(52428, 2u * (bright - 32768u)), n);
+  }
+  for (i = 0; i < n; i++) {
+    dx[i] = x[i] - h2;
+    h2 = h1;
+    h1 = x[i];
+  }
+  s->x1 = (int16_t)h1;
+  s->x2 = (int16_t)h2;
+  for (i = 0; i < 3u; i++) {
+    int32_t abd[3];
+    abd[0] = s->ca[i];
+    abd[1] = gn_btab[s->bw[i]];
+    abd[2] = gn_dtab[s->bw[i]];
+    GC_FAR(gn_reson)(s->y[i], dx, f + i * GC_SUB, abd, n, sat);
+  }
+  dbl = gn_weights(smile, bright, w);
+  *sat += GC_FAR(gn_sum)(z, f, w, dbl, n);
+}
+
+unsigned gc_gnome_block(gc_voice *v, const gc_ctl *q, int32_t *y, unsigned n, uint32_t *sat) {
+  gc_gnome_state *s = &v->u.gn;
+  const uint16_t *p = v->p;
+  unsigned k = 0, st = q->st;
+  while (k < n) {
+    int32_t x[GC_SUB], b[GC_SUB], *z = y + k;
+    const uint16_t *br = q->c[1] + k * st;
+    uint16_t env[GC_SUB];
+    uint32_t sub;
+    unsigned i, m;
+    int tick;
+    m = gc_kspan(&v->h, n - k, &tick);
+    if (tick) {
+      gn_tick(v, *br, q->c[2][k * st]);
+    }
+    m = gc_env_run(&s->env, p, env, m); /* shorter when the release ends */
+    gc_noise_block(b, &v->h.rng, m);    /* one draw per frame */
+    gc_tab_block(x, gc_saw[s->bank], 8u, s->ph, s->inc, m);
+    if (p[27] != 0u) {
+      s->slp = (int16_t)GC_FAR(gn_soft)(x, s->slp, 16384 - gc_Gs(p[27], 15500u), m);
+    } else {
+      s->slp = (int16_t)x[m - 1u];
+    }
+    if (p[14] != 0u) { /* L(saw,noise,Breath,65535) */
+      gc_blend_block(x, b, p[14], m);
+    }
+    if ((p[26] | p[24]) != 0u) {
+      gn_breath(v, x, b, z, m);
+    } else {
+      for (i = 0; i < m; i++) {
+        z[i] = 0;
+      }
+    }
+    /* growl phase: the subharmonic R(inc,2), or P25*9739 (P25 in 0.1 Hz,
+     * 9739 = floor(2^32/441000)) for a low-rate flutter (G7) */
+    sub = p[25] != 0u ? (uint32_t)p[25] * 9739u : (s->inc + 1u) >> 1;
+    if (p[15] != 0u) {
+      gc_sin_block(b, s->sub, sub, m);
+      GC_FAR(gn_growl)(x, b, p[15], p[25] != 0u, m);
+    }
+    s->sub += m * sub;
+    s->ph += m * s->inc;
+    s->t = (uint16_t)(s->t + m > 65535u ? 65535u : s->t + m);
+    if (st && *br != br[m - 1u]) { /* Bright is moving: frame by frame */
+      for (i = 0; i < m; i++) {
+        gn_filter(s, p[17], br[i], x + i, z + i, 1u, sat);
+      }
+    } else {
+      gn_filter(s, p[17], *br, x, z, m, sat);
+    }
+    /* Trim 4/1 (SPEC/02, D11/D16) done; ADSR, velocity, Level, S15. */
+    gc_amp_block(z, env, v->h.vel_gain, q->c[0] + k * st, st, m);
+    k += m;
+    if (s->env.stage == GC_ENV_IDLE) {
+      v->h.flags = 0; /* release complete: slot idle from the next sample */
+      return k;
+    }
+  }
+  return n;
+}
+#ifdef GC_HOST_TEST
+GC_ONE_FRAME(gnome)
+#endif
 
 void gc_default_gnome_patch(uint8_t *b) {
   unsigned i;

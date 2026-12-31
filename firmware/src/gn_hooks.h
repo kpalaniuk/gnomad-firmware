@@ -21,6 +21,12 @@
  * only place it is written in the firmware; the workflow reads it from this line for the build's
  * name (FELUCCA_VERSION, build/gen/gn_name.h). */
 #define GN_NAME "GNOMAD"
+/* The release's name after it, and the package identity: the number an installer, the phone app and the Firmware Hub
+ * know this firmware by (466623 is GNOMAD on a phone's keys; FM-1_9XX are Felucca's). One place for both:
+ * tools/gn_build.py reads them here */
+#define GN_RELEASE "V2.0"
+#define GN_RELEASE_DATE "Dec 31 2026"   /* (ABOUT; the compiler's day would make every day's build another file) */
+#define GN_FM1_ID "FM-1_466623"
 
 /* Round 7, pick 1: the first power-on (no settings record of ours) is Easy, in GNOMAD's colours where the
  * Advanced skin is built in (GSK_PAL); after that the synth starts in the mode it was in when it was turned
@@ -35,6 +41,29 @@
  * on the loop page. 0: none (PRESETS there is the sound inside the picture, as everywhere else) */
 #ifndef GN_DEMO_GROOVES
 #define GN_DEMO_GROOVES 1
+#endif
+
+/* V2 for kids: Easy is the whole synth. 1 leaves out Felucca's own pages (their cards, graphs, layers, NAME, palette and
+ * hold-time choices): the only two ways into them, ui_input.c and ui_draw.c past Easy's hooks, are closed, and what
+ * nothing else uses the compiler drops. HOME + SAVE held, the way there, opens Felucca's MENU over Easy: speaker, LEDs,
+ * calibration and ABOUT with the notices the licences ask for on the device. The update countdown (OCT- + OCT+), the
+ * update sessions and the app's editor are as they were. 0: every byte of the image as before */
+#ifndef GN_KIDS
+#define GN_KIDS 1
+#endif
+#if GN_KIDS
+#define GN_OTHER_GRID "MADE ON ANOTHER GRID"      /* (a project of the app's or of V1's that Easy's grid cannot show) */
+#else
+#define GN_OTHER_GRID "ANOTHER GRID: SEE ADVANCED"
+#endif
+
+/* V2 for kids: the WILD page (gn_wild.c), free play with a creature that is the sound: SELECT, one page past SOUND.
+ * 0: none, every byte of the image as before. GN_WILD_START 1: the page the synth opens on (a test build's) */
+#ifndef GN_KIDS_WILD
+#define GN_KIDS_WILD GN_KIDS
+#endif
+#ifndef GN_WILD_START
+#define GN_WILD_START GN_KIDS_WILD
 #endif
 
 /* seq.c keyboard_block: Easy's keys. Out of line: in the audio ISR's per-key loop it is one call,

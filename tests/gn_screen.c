@@ -6,7 +6,12 @@
  * (240 x 240, and 2x/ at 480 x 480). Felucca's own HOME page comes first, to show the renderer
  * shows the truth. With a second folder, every picture must be the same bytes as the one approved
  * there (tests/gn_screens): a change of the drawing shows up as a difference.
- *   gn_screen OUT [APPROVED]          (tests/run_fork_tests.sh: build/gn_screens, tests/gn_screens) */
+ *   gn_screen OUT [APPROVED]          (tests/run_fork_tests.sh: build/gn_screens, tests/gn_screens)
+ * V2 for kids (GN_KIDS 1) has a page more, so a dot more in most headers: its approved copy is a list, a line a picture
+ * with its name and the 64-bit fingerprint (FNV-1a) of the PNG's bytes, as strict as the bytes; a picture missing from
+ * the list, or in it and not drawn, fails. The screens it changes on purpose are beside the lists, to be looked at.
+ *   gn_screen OUT - LIST              (.. tests/gn_screens_kids/list.txt, list_eng.txt with GN_UX_ENGINES)
+ *   gn_screen OUT - LIST approve      writes LIST, once the pictures in OUT have been looked at */
 #ifdef GN_UX_ENGINES                                   /* (round UX-3: the engines build's screens, no approved copy) */
 #define GN_ENGINES 1
 #include "../firmware/src/gn_engines.h"
@@ -15,7 +20,8 @@
 #include "gn_png.h"
 #include <sys/stat.h>
 
-static const char *out_dir, *ok_dir;
+static const char *out_dir, *ok_dir, *list;
+static char list_was[16384], list_now[16384];
 static int fails, shots;
 
 /* the screen as it would be once Easy has drawn all it wants to (time stands still meanwhile) */
@@ -61,6 +67,20 @@ static int same_as_approved(const char *name, const uint8_t *b, size_t n)
     return same;
 }
 
+static void list_add(const char *name, const uint8_t *b, size_t n)
+{
+    unsigned long long h = 0xCBF29CE484222325ull;
+    char l[96];
+    while (n--)
+        h = (h ^ *b++) * 0x100000001B3ull;
+    snprintf(l, sizeof l, "%s %016llx\n", name, h);
+    strncat(list_now, l, sizeof list_now - strlen(list_now) - 1u);
+    if (list_was[0] && !strstr(list_was, l)) {
+        printf("    %-28s is not the picture approved in %s\n", name, list);
+        fails++;
+    }
+}
+
 static void shot(const char *name)
 {
     static uint8_t rgb[240 * 240 * 3], big[480 * 480 * 3];
@@ -87,6 +107,8 @@ static void shot(const char *name)
         printf("    %-28s differs from %s/%s.png\n", name, ok_dir, name);
         fails++;
     }
+    if (list)
+        list_add(name, png, n);
     free(png);
     png = gn_png(big, 480, 480, &n);
     snprintf(path, sizeof path, "%s/2x/%s.png", out_dir, name);
@@ -112,6 +134,14 @@ static uint32_t gn_wkey(uint32_t c)               /* the white key of place c (0
     return 0;
 }
 
+/* SELECT a page on (s 1) or back (-1). V2's extra page (GP_WILD) is passed over in the same frame: the clock, and so
+ * every pulsing dot and playhead in the pictures after it, is the same with that page in the ring and without */
+static void ring(int32_t s)
+{
+    uint32_t next = GN_RING[(gn_ring_of(gn.page) + GN_NRING + (uint32_t)s) % GN_NRING];
+    host_turn(EN_SELECT, next == GP_WILD ? 2 * s : s);
+}
+
 static void pick(int32_t steps)                  /* ALGORITHM, then the pick screen over */
 {
     host_turn(EN_ALGO, steps);
@@ -130,7 +160,16 @@ int main(int argc, char **argv)
         return 2;
     }
     out_dir = argv[1];
-    ok_dir = argc > 2 ? argv[2] : 0;
+    ok_dir = argc > 2 && strcmp(argv[2], "-") ? argv[2] : 0;
+    list = argc > 3 ? argv[3] : 0;
+    if (list && argc < 5) {
+        FILE *f = fopen(list, "rb");
+        if (!f || !fread(list_was, 1, sizeof list_was - 1u, f)) {
+            fprintf(stderr, "gn_screen: cannot read %s\n", list);
+            return 2;
+        }
+        fclose(f);
+    }
     mkdir(out_dir, 0755);
     snprintf(path, sizeof path, "%s/2x", out_dir);
     mkdir(path, 0755);
@@ -351,7 +390,12 @@ int main(int argc, char **argv)
     shot("easy-3h-back-to-felucca");
 #if GN_DEMO_GROOVES
     /* the demo grooves: back into Easy, the loop page, PRESETS; a step of the player's, PRESETS: SAVE FIRST */
+#if GN_KIDS
+    host_tap(B_HOME);                                 /* (V2: the hold opened the menu over Easy; HOME shuts it) */
+    host_wait_ms(2085);                               /* (.. in the 141 frames of V1's hold: the same clock after) */
+#else
     host_hold_switch(2100);
+#endif
     host_wait_ms(GN_BOOT_MS + 100u);
     host_tap(B_SEQ);
     host_wait_ms(300);
@@ -382,7 +426,7 @@ int main(int argc, char **argv)
             host_tap(B_FX + t);
             pick(PICK[t]);
             while (gn.page != GP_LOOP)
-                host_turn(EN_SELECT, 1);
+                ring(1);
             host_turn(EN_K1, -3);                    /* BARS 1, the grid Easy's */
             host_turn(EN_SELECT, 1);                 /* STEPS */
             if (t < 3u) {
@@ -537,6 +581,12 @@ int main(int argc, char **argv)
     host_wait_ms(100);
     shot("easy-flow1-undid-take");               /* UNDID: LAST TAKE */
     host_wait_ms(2100);
-    printf("%d screens in %s%s\n", shots, out_dir, ok_dir && !fails ? ", each the same bytes as the approved" : "");
+    if (list && argc > 4)
+        fails += write_file(list, (const uint8_t *)list_now, strlen(list_now));
+    else if (list && !fails && strcmp(list_was, list_now)) {
+        printf("    %s lists a picture that was not drawn\n", list);
+        fails++;
+    }
+    printf("%d screens in %s%s\n", shots, out_dir, (ok_dir || list) && !fails ? ", each the same bytes as the approved" : "");
     return fails ? 1 : 0;
 }

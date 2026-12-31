@@ -89,6 +89,7 @@ static struct {
     int32_t sx, sy;              /* the shape: start of the subpath (canvas, 1/64 px) */
     int32_t px, py;              /* the shape: last point */
     uint8_t open;                /* a subpath has a point */
+    uint8_t big;                 /* large letters: curves in pieces twice as long (0.07 px off at most, half the work) */
     uint32_t trim;               /* 1..999: a stroke draws only that much (1/1000) of its length; 0 all */
 } gx;
 
@@ -240,18 +241,7 @@ static void gx_rrect(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint
 
 static void gx_circle_s(int32_t cx, int32_t cy, int32_t r, uint32_t fill, uint32_t stroke, int32_t sw)
 {
-    int32_t b[4], px, py, m = r + (stroke != GX_NONE ? sw / 2 : 0) + 64;
-    if (!gx_box(cx - m, cy - m, cx + m, cy + m, b))
-        return;
-    for (py = b[1]; py < b[3]; py++)
-        for (px = b[0]; px < b[2]; px++) {
-            int32_t dx = (((px + gx.x0) << GX_Q) + 32) - cx, dy = (((py + gx.y0) << GX_Q) + 32) - cy;
-            int32_t d = (int32_t)gx_isqrt((uint32_t)(dx * dx + dy * dy)) - r;
-            if (fill != GX_NONE && d < 32)
-                gx_blend(px, py, fill, gx_cov(-d));
-            if (stroke != GX_NONE)
-                gx_blend(px, py, stroke, gx_cov(sw / 2 - (d < 0 ? -d : d)));
-        }
+    gx_rrect(cx - r, cy - r, 2 * r, 2 * r, r, fill, stroke, sw);   /* (its corners are all of it) */
 }
 
 /* a circle in a transform's local units (the boards' <circle> inside a <g transform>) */
@@ -308,7 +298,7 @@ static int32_t gx_span(int32_t a, int32_t b, int32_t c, int32_t d)   /* rough le
 /* curves: n straight pieces, more for longer ones (on the screen, after the scale) */
 static uint32_t gx_pieces(const gx_xf_t *t, int32_t len, uint32_t lo, uint32_t hi)
 {
-    uint32_t n = 1u + (uint32_t)(((int64_t)len * t->s) >> 12) / 96u;   /* one per 1.5 px */
+    uint32_t n = 1u + ((uint32_t)(((int64_t)len * t->s) >> 12) / 96u >> gx.big);   /* one per 1.5 px */
     return n < lo ? lo : n > hi ? hi : n;
 }
 
@@ -721,6 +711,7 @@ static void gx_fill_paint(uint32_t c)
 static void gx_capsule(int32_t ax, int32_t ay, int32_t bx, int32_t by, int32_t r)
 {
     int32_t dx = bx - ax, dy = by - ay, len, ux, uy, px, py, m = r + 64, b[4];
+    uint32_t in = r >= 32 ? (uint32_t)((r - 31) * (r - 31)) : 0u, out = (uint32_t)((r + 32) * (r + 32));   /* squared: whole, none */
     b[0] = ((ax < bx ? ax : bx) - m) >> GX_Q;
     b[1] = ((ay < by ? ay : by) - m) >> GX_Q;
     b[2] = ((ax > bx ? ax : bx) + m + 63) >> GX_Q;
@@ -742,22 +733,26 @@ static void gx_capsule(int32_t ax, int32_t ay, int32_t bx, int32_t by, int32_t r
     for (py = b[1]; py < b[3]; py++)
         for (px = b[0]; px < b[2]; px++) {
             int32_t cx = (px << GX_Q) + 32 - ax, cy = (py << GX_Q) + 32 - ay, across, along, d;
-            uint32_t cov;
-            uint8_t *mp;
-            across = (int32_t)(((int64_t)cx * uy - (int64_t)cy * ux) >> 14);
+            uint32_t cov, sq;
+            uint8_t *mp = &gx_mask[(uint32_t)py * (uint32_t)gx.w + (uint32_t)px];
+            if (*mp == 255u)                          /* (a stroke's pieces overlap: covered already) */
+                continue;
+            across = (cx * uy - cy * ux) >> 14;       /* (|cx|, |cy| < 2^16, (ux, uy) 2^14 long: 32 bits hold it) */
             if (across >= r + 32 || across <= -(r + 32))
                 continue;
-            along = (int32_t)(((int64_t)cx * ux + (int64_t)cy * uy) >> 14);
-            if (along < 0)
-                d = (int32_t)gx_isqrt((uint32_t)(cx * cx + cy * cy));
-            else if (along > len)
-                d = (int32_t)gx_isqrt((uint32_t)((cx - dx) * (cx - dx) + (cy - dy) * (cy - dy)));
-            else
+            along = (cx * ux + cy * uy) >> 14;
+            if (along < 0 || along > len) {           /* round an end; a root only for the pixels on its edge */
+                if (along > len)
+                    cx -= dx, cy -= dy;
+                sq = (uint32_t)(cx * cx + cy * cy);
+                if (sq >= out)
+                    continue;
+                d = sq < in ? 0 : (int32_t)gx_isqrt(sq);
+            } else
                 d = across < 0 ? -across : across;
             cov = gx_cov(r - d);
             if (!cov)
                 continue;
-            mp = &gx_mask[(uint32_t)py * (uint32_t)gx.w + (uint32_t)px];
             if (cov > *mp)
                 *mp = (uint8_t)cov;
             gx.mx0 = px < gx.mx0 ? px : gx.mx0;

@@ -121,6 +121,9 @@ BIG_DEFAULT = ["x_play", "x_stop", "x_pause", "x_rec", "x_rec_o", "x_trk1", "x_t
                "phys", "drum", "noise", "mod", "tempo", "tape",
                "x_song", "x_motion_del", "x_doctor", "x_fx", "x_timer", "x_bat0", "x_bat1", "x_bat3", "x_bat4", "x_bat_chg"]
 
+# Gnomad (FORK.md, "V2: room in the image"): the icons V2 for kids draws, its MENU, calibration and REC mark (icons.c, GN_KIDS)
+KIDS = {12: ["x_back"], 16: ["x_rec", "x_rec_o", "x_star_o", "x_cog", "x_speaker", "x_info", "x_doctor"]}
+
 
 def glyph_table(font_path):
     from fontTools.ttLib import TTFont
@@ -256,6 +259,12 @@ def main():
         out.append(ar.c_array(f"AI{s}_IDX", "uint8_t", idx, 24))
         out.append("")
         cost[s] = (len(data), len(flat) + len(idx))
+        if s in KIDS:                                  # Gnomad: AK<S>_*, the same cells, only V2's
+            own = [n for n in names if n in KIDS[s]]
+            assert set(own) == set(KIDS[s]) and set(own) <= set(subset), "KIDS names an icon this size does not have"
+            out.append(ar.c_array(f"AK{s}_DATA", "uint8_t", [v for n in own for v in data[idx[names.index(n)]]], 24, "0x{:02x}"))
+            out.append(ar.c_array(f"AK{s}_IDX", "uint8_t", [own.index(n) if n in own else 0xFF for n in names], 24))
+            out.append("")
     Path(a.out).write_text("\n".join(out))
     tot = sum(c[1] for c in cost.values())
     for s, (n, b) in cost.items():

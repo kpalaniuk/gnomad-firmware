@@ -36,7 +36,12 @@ static const uint16_t SCALE_MASK[] = {
 static uint32_t kb_prev;
 static uint8_t kb_note[27], kb_trk[27];  /* per key: the note it started and on which track */
 static uint8_t last_note = 60;
-static volatile uint8_t transport_req;   /* 1 start, 2 stop, 3 restart (from the UI) */
+static volatile uint8_t transport_req;   /* 1 start, 2 stop, 3 restart (from the UI); Gnomad: 4 quiet, a 3 to come */
+#if FELUCCA_GN
+static uint8_t seq_quiet;                /* Gnomad (V2 speed): playing, its notes ended, no step until the restart */
+#endif
+static uint8_t seq_last = 1;             /* Gnomad: this block is its half's last (audio.c): a start waits for it, so that the
+                                          * work of four parts' first notes falls into a half with one block of them, not four */
 static volatile uint8_t panic_req;       /* bit per track: release every sounding note (preset / engine change) */
 static volatile uint8_t midi_hint;       /* MIDI IN played track n - 1, which is not the selected one (the UI says so) */
 
@@ -508,6 +513,9 @@ static void seq_start(void)
         t->rh_n = 0;
     }
     song.tick = 0;
+#if FELUCCA_GN
+    seq_quiet = 0;
+#endif
     beat_pos = 0; beat_n = 0;                      /* the ARP LED's beat from the top too */
     song.playing = 1;
     slicer_start();                                /* slicer.c: its step 0 with the sequencer's */
@@ -528,6 +536,9 @@ static void seq_stop(void)
 {
     uint32_t i;
     song.playing = 0;
+#if FELUCCA_GN
+    seq_quiet = 0;
+#endif
     if (song.g[G_CLOCK])                           /* external clock: the arp stops with the transport, */
         for (i = 0; i < NPART; i++)                /* its sounding note too (HOLD keeps the latched chord) */
             if (trk[i].arp_note)
@@ -628,6 +639,10 @@ static void seq_tick(track_t *t, uint32_t n)
     }
     if (!song.playing)
         return;
+#if FELUCCA_GN
+    if (seq_quiet)
+        return;
+#endif
     period = div_samples((uint32_t)t->p[P_SDIV]);
     len = (uint32_t)t->p[P_SLEN];
     t->seq_pos += n;
@@ -678,7 +693,7 @@ static void events_block(uint32_t n)
         midi_clock.mode = (uint8_t)clock_mode;
         midi_beat_samples = 0;
     }
-    if (transport_req == 1u) {
+    if (transport_req == 1u && (clock_mode || seq_last)) {
         if (clock_mode)
             midi_clock_transport(0xFAu, fm1_ms);
         else
@@ -687,12 +702,26 @@ static void events_block(uint32_t n)
     } else if (transport_req == 2u) {
         seq_stop();
         transport_req = 0;
+#if FELUCCA_GN
+    } else if (transport_req == 3u && seq_quiet && !clock_mode) {   /* (a 4 before it: already stopped) */
+        if (seq_last) {
+            seq_start();
+            transport_req = 0;
+        }
+#endif
     } else if (transport_req == 3u) {                 /* GLO + PLAY: from the top without stopping (INT clock) */
         if (!clock_mode) {
             seq_stop();
             seq_start();
         }
         transport_req = 0;
+#if FELUCCA_GN
+    } else if (transport_req == 4u) {                 /* Gnomad (V2 speed): a song is about to be loaded over the one that */
+        seq_stop();                                   /* plays (gn_gv_load): its notes end now, in a block of their own, not */
+        song.playing = 1;                             /* in the restart's, which has the new song's first notes to start */
+        seq_quiet = 1;
+        transport_req = 0;
+#endif
     }
     pr = panic_req;
     panic_req = 0;

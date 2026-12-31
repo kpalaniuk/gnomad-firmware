@@ -214,6 +214,10 @@ __attribute__((noinline)) static void gna_want(const track_t *t, int32_t ce, con
         w[p] = (uint16_t)gna_word(rec, p);
     for (j = 0; j < 4u; j++)
         e[j] = t->p[P_E4 + j];
+#if !defined(GN_KIDS) || GN_KIDS                        /* (gn_hooks.h, included later: 1 unless the build says 0) */
+    if (ce == GC_GNOME && e[3] == 12)                   /* V2: a song saved before it has Easy's Gnome with a syllable a */
+        e[3] = 0;                                       /* key; it has his one vowel now, as a fresh one: gn_sound_put */
+#endif
     for (c = 0; c < GNA_N; c++) {                       /* the absolute pages */
         int32_t v = t->p[GNA_ID[c]], r = gna.rest[ti][c], L, L0;
         p = GNA_P[ce][c];
@@ -369,6 +373,7 @@ __attribute__((noinline)) static void gna_host_track(uint32_t ti, uint32_t b, in
     gna.mfor[ti] = b;
     RING_PUBLISH();
     gna.pend[ti] = (uint8_t)n;
+    gn_posts++;
 }
 
 /* piecewise straight, 0 at 0, `at` at place knee, `top` at 127 */
@@ -402,6 +407,7 @@ __attribute__((noinline)) static void gna_host_master(void)
     if (n) {
         RING_PUBLISH();
         gna.mpend = (uint8_t)n;
+        gn_posts++;
     }
 }
 

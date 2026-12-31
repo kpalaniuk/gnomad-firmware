@@ -806,6 +806,16 @@ static void ui_draw(void)
 #if FELUCCA_GN
     if (gn_draw())
         return;                                         /* Gnomad (FORK.md): Easy's screens */
+#if GN_KIDS
+    if (ui.force)                                       /* V2: of Felucca's, the update countdown and the menu, no more */
+        lcd_fill(0, 0, 240, H_HEAD, T_BG);
+    if (ui.uboot)
+        draw_uboot();
+    else if (ui.menu)
+        draw_menu();
+    ui.force = 0;
+    return;
+#endif
 #endif
     if (ui.uboot) {
         draw_uboot();

@@ -9,6 +9,7 @@ Upstream: commit `f67d41d313b7dc85f6fb99e79e515cc9d208cfff`, files in `upstream/
 | `adapted/msfa_kernel.h` `msfa_dgain`, `msfa_mulq24` | `fm_op_kernel.cc` `FmOpKernel::compute*` | The gain step `(gain2-gain1+N/2)>>LG_N` and the Q24 product `(y*gain)>>24` as exact floors without signed shifts; LG_N is a parameter. |
 | `adapted/msfa_kernel.h` `msfa_fb_in` | `fm_op_kernel.cc` `compute_fb` | `(y0+y)>>(shift+1)` generalised to `floor((y0+y)*fbm/2^33)`; fbm = 2^(32-shift) is upstream. |
 | `adapted/msfa_kernel.h` `msfa_env_step` | `env.cc` `Env::getsample` | The stepping law only (jump to 1716<<16, `+= (17-floor(level))*inc` rising, `-= inc` falling, clamp to target and report arrival). Targets and rates come from the caller. |
+| `adapted/msfa_kernel.h` `MSFA_INLINE` | — | `msfa_sin_lookup`, `msfa_mulq24` and `msfa_fb_in` are always inlined (the loops that use them may be placed in RAM, out of reach of a call into flash). Same results. |
 | `src/fm_ops.h` (Gnomad file) | `fm_core.cc` `FmCore::compute` (structure) | Sample-major operator loop on Gnomad's G6 routes with upstream's kLevelThresh skip rule (1120) and fb_buf update rule; no upstream algorithm table. |
 | `tools/gen_tables.py` msfa_sin / msfa_exp2 (Gnomad file) | `sin.cc` `Sin::init`, `exp2.cc` `Exp2::init` | Recipes re-implemented offline (certified cos/sin seeds for the integer rotation; the double nearest 2^(1/1024) for the exp2 recurrence, then IEEE double steps as upstream). |
 | `tests/msfa_ref/*` (Gnomad files) | — | Host test linking unmodified upstream sources against the adaptation. |

@@ -197,8 +197,9 @@ int main(void)
     /* ---- boot */
     gn_core_boot();
     CHECK(gnc.core && gnc.init_status == GC_OK, "boot: gc_init status %u", gnc.init_status);
-    CHECK(((uintptr_t)gnc_state.b & 7u) == 0 && ((uintptr_t)gnc_fx.b & 7u) == 0 && sizeof gnc_state.b == 7168u &&
-          sizeof gnc_fx.b == 65536u, "boot: arenas 7168 B + 65536 B, 8-byte aligned");
+    CHECK(((uintptr_t)gnc_state.b & 7u) == 0 && ((uintptr_t)gnc_fx.b & 7u) == 0 && sizeof gnc_state.b == 3072u + 512u * GN_VOICES &&
+          sizeof gnc_fx.b == 65536u, "boot: arenas %u B (%u voices) + 65536 B, 8-byte aligned",
+          (unsigned)sizeof gnc_state.b, (unsigned)GN_VOICES);
 
     /* ---- engines */
     for (i = 0; i < NELEM(GN); i++) {
@@ -394,7 +395,7 @@ int main(void)
             }
             render(1);
             n = core_voices();
-            ok &= n == 8u;
+            ok &= n >= 8u && n <= GN_VOICES;            /* (V2: past 8, tails of the last round) */
             for (i = 0; i < 4u; i++) {
                 trk_note_off(&trk[0], chord[i]);
                 trk_note_off(&trk[1], chord[4u + i]);
@@ -460,9 +461,12 @@ int main(void)
         render(2);
         fel = tokens(&trk[1]);
         after = core_voices();
-        CHECK(rel == 8 && fel == 8 && !tokens(&trk[0]) && after == 8 && after <= fel && gnc.steals > s0, "budget: 8 "
+        /* (V2: GN_VOICES may be more than 8: the tokens there is room for stay. One token taken cuts
+         * the track's tails (gnc_sweep), so there are never more core voices than tokens) */
+        CHECK(rel == 8 && fel == 8 && tokens(&trk[0]) == GN_VOICES - 8 && after >= 8 &&
+              after <= fel + tokens(&trk[0]) && gnc.steals > s0, "budget of %u: 8 "
               "releasing VA voices, then 8 FM notes on another track take their tokens: the VA tails cut (%u adapter "
-              "cuts), %u core voices for %u FM tokens, none left on VA (%u)", gnc.steals - s0, after, fel,
+              "cuts), %u core voices for %u FM tokens, %u left on VA", (unsigned)GN_VOICES, gnc.steals - s0, after, fel,
               tokens(&trk[0]));
         for (i = 0; i < 8u; i++)
             trk_note_off(&trk[1], chord[i]);

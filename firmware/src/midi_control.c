@@ -18,8 +18,16 @@ typedef struct {
 } midi_channel_t;
 static midi_channel_t midi_ch[16];
 /* Low bits: track + 1. High bit: key released, held by its channel's pedal. */
-static uint8_t midi_sel_on[16][128];
+static uint8_t midi_sel_on[16][128] __attribute__((aligned(4)));
 #define midi_notes midi_sel_on
+/* Gnomad (V2 speed): nothing in note..note + 15 of a channel (note a multiple of 16). The scans below run in the
+ * audio interrupt, for every track a song load or STOP silences, and the table is nearly always empty */
+static inline int midi_row_empty(uint32_t ch, uint32_t note)
+{
+    typedef uint32_t __attribute__((may_alias)) word_t;
+    const word_t *w = (const word_t *)(const void *)&midi_notes[ch][note];
+    return !(w[0] | w[1] | w[2] | w[3]);
+}
 static uint16_t midi_owners[NTRK];           /* avoids rescanning all 2048 entries for CC123 */
 #define MIDI_PEDAL_NOTE 0x80u
 
@@ -172,9 +180,14 @@ static void __attribute__((noinline)) midi_forget_track(uint32_t track)
     for (ch = 0; ch < 16u; ch++) {
         if (!(midi_ch[ch].targets & (1u << track)))
             continue;
-        for (note = 0; note < 128u; note++)
+        for (note = 0; note < 128u; note++) {
+            if (!(note & 15u) && midi_row_empty(ch, note)) {
+                note += 15u;
+                continue;
+            }
             if ((midi_notes[ch][note] & GN_MIDI_TRACK_MASK) == track + 1u)
                 midi_notes[ch][note] = 0;
+        }
         midi_ch[ch].targets &= (uint8_t)~(1u << track);
         midi_ch[ch].owned[track] = 0;
     }

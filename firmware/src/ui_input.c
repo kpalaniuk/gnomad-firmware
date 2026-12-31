@@ -156,7 +156,7 @@ static void ui_leds(void)
         ready = 1;
     }
 #if FELUCCA_GN
-    if (gn_leds())
+    if (gn_leds() || GN_KIDS)
         return;                                         /* Gnomad (FORK.md): Easy's LEDs */
 #endif
     if (!ui.layer || FAM_BTN[fam] != layer_btn())
@@ -679,7 +679,7 @@ static void ui_notices(void)
 static void ui_input(void)
 {
 #if FELUCCA_GN
-    if (gn_input())
+    if (gn_input() || GN_KIDS)
         return;                                         /* Gnomad (FORK.md): Easy, and the switch to it */
 #endif
     uint32_t pressed = fm1_input_edges(0), notes = fm1_input_note_edges(), now = fm1_ticks(), id, b, k;

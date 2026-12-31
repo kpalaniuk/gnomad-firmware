@@ -160,11 +160,54 @@ uint32_t gc_ms_frames(uint32_t ms) {
  * (__udivdi3 / __aeabi_uldivmod are absent on the firmware toolchain):
  * align the divisor under the dividend, then restoring shift-and-subtract.
  * Exact for all 64-bit inputs; used only at event/init rate. */
+/* (hi:lo)/d for hi < d, two 16-bit digits of the 32-bit divide (Knuth D). */
+static uint32_t udiv6432(uint32_t hi, uint32_t lo, uint32_t d, uint32_t *rem) {
+  uint32_t s = gc_clz(d), dh, dl, q, w = 0, r, t;
+  unsigned k;
+  if (s) {
+    d <<= s;
+    hi = hi << s | lo >> (32u - s);
+    lo <<= s;
+  }
+  dh = d >> 16;
+  dl = d & 0xffffu;
+  for (k = 0; k < 2u; k++) {
+    uint32_t next = k ? lo & 0xffffu : lo >> 16;
+    q = hi / dh;
+    r = hi - q * dh;
+    while (q > 0xffffu || q * dl > (r << 16 | next)) { /* at most twice */
+      q--;
+      r += dh;
+      if (r > 0xffffu) {
+        break;
+      }
+    }
+    t = hi << 16 | next;
+    hi = t - q * d; /* below d: the true difference fits */
+    w = w << 16 | q;
+  }
+  *rem = hi >> s;
+  return w;
+}
+
 uint64_t gc_udivmod64(uint64_t n, uint64_t d, uint64_t *rem) {
   uint64_t q = 0, bit = 1;
   if (d > n) {
     *rem = n;
     return 0;
+  }
+  if (!(d >> 32)) { /* every divisor on the note path */
+    uint32_t e = (uint32_t)d, hi = (uint32_t)(n >> 32), lo = (uint32_t)n, r;
+    uint32_t qh = hi / e, ql;
+    hi -= qh * e;
+    if (hi) {
+      ql = udiv6432(hi, lo, e, &r);
+    } else {
+      ql = lo / e;
+      r = lo - ql * e;
+    }
+    *rem = r;
+    return (uint64_t)qh << 32 | ql;
   }
   while (!(d & 0x8000000000000000ULL) && (d << 1) <= n) {
     d <<= 1;
@@ -220,24 +263,39 @@ int32_t gc_svf_run(int32_t *st, int32_t x, int32_t f, int32_t q, uint32_t *sat) 
   return gc_svf_runi(st, x, f, q, sat);
 }
 
-/* CRC32C, reflected polynomial 0x82F63B78, init/final 0xffffffff, bitwise
- * (no table). With skip_crc_field the record bytes 12..15 count as zero. */
+/* CRC32C, reflected polynomial 0x82F63B78, init/final 0xffffffff, a nibble
+ * a step. With skip_crc_field the record bytes 12..15 count as zero. */
 uint32_t gc_crc32c(const uint8_t *p, uint32_t n, int skip_crc_field) {
+  static const uint32_t tab[16] = {
+      0x00000000u, 0x105ec76fu, 0x20bd8edeu, 0x30e349b1u, 0x417b1dbcu, 0x5125dad3u,
+      0x61c69362u, 0x7198540du, 0x82f63b78u, 0x92a8fc17u, 0xa24bb5a6u, 0xb21572c9u,
+      0xc38d26c4u, 0xd3d3e1abu, 0xe330a81au, 0xf36e6f75u};
   uint32_t crc = 0xffffffffu;
   uint32_t i;
-  int b;
   for (i = 0; i < n; i++) {
-    uint32_t byte = (skip_crc_field && i >= 12u && i < 16u) ? 0u : p[i];
-    crc ^= byte;
-    for (b = 0; b < 8; b++) {
-      crc = (crc >> 1) ^ (0x82F63B78u & (0u - (crc & 1u)));
-    }
+    crc ^= (skip_crc_field && i >= 12u && i < 16u) ? 0u : p[i];
+    crc = (crc >> 4) ^ tab[crc & 15u];
+    crc = (crc >> 4) ^ tab[crc & 15u];
   }
   return crc ^ 0xffffffffu;
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+typedef uint32_t __attribute__((__may_alias__)) gc_word;
+#else
+typedef uint8_t gc_word; /* bytes only */
+#endif
 void gc_zero(void *p, uint32_t n) {
   uint8_t *d = (uint8_t *)p;
+  if (((uintptr_t)d & 3u) == 0u) { /* words, eight at a time */
+    gc_word *w = (gc_word *)p;
+    for (; n >= 8u * sizeof(*w); n -= 8u * (uint32_t)sizeof(*w)) {
+      w[0] = w[1] = w[2] = w[3] = 0;
+      w[4] = w[5] = w[6] = w[7] = 0;
+      w += 8;
+    }
+    d = (uint8_t *)w;
+  }
   while (n--) {
     *d++ = 0;
   }
@@ -246,6 +304,20 @@ void gc_zero(void *p, uint32_t n) {
 void gc_copy(void *dst, const void *src, uint32_t n) {
   uint8_t *d = (uint8_t *)dst;
   const uint8_t *s = (const uint8_t *)src;
+  if ((((uintptr_t)d | (uintptr_t)s) & 3u) == 0u) {
+    gc_word *w = (gc_word *)dst;
+    const gc_word *v = (const gc_word *)src;
+    for (; n >= 4u * sizeof(*w); n -= 4u * (uint32_t)sizeof(*w)) {
+      w[0] = v[0];
+      w[1] = v[1];
+      w[2] = v[2];
+      w[3] = v[3];
+      w += 4;
+      v += 4;
+    }
+    d = (uint8_t *)w;
+    s = (const uint8_t *)v;
+  }
   while (n--) {
     *d++ = *s++;
   }
@@ -275,4 +347,211 @@ void gc_env_next(gc_env *e, const uint16_t *p) {
   } else if (e->stage == GC_ENV_DECAY) {
     e->stage = GC_ENV_SUSTAIN;
   }
+}
+
+/* ------------------------------------------------------------------------
+ * Block loops shared by the engines (gc_internal.h). Results equal the
+ * one-frame recurrences above, frame by frame. */
+
+/* One moving stretch of the envelope: the B18 stepper with the direction
+ * folded into the two increments. */
+GC_HOT static void env_steps(gc_env *e, uint16_t *o, unsigned n) {
+  uint32_t h = e->h, r = e->r, len = e->n;
+  int32_t cur = e->cur, d1 = e->neg ? -1 : 1, dq = e->neg ? -(int32_t)e->q : (int32_t)e->q;
+  do {
+    h += r;
+    cur += dq;
+    if (h >= len) {
+      h -= len;
+      cur += d1;
+    }
+    *o++ = (uint16_t)cur;
+  } while (--n);
+  e->h = h;
+  e->cur = (uint16_t)cur;
+}
+
+unsigned gc_env_run(gc_env *e, const uint16_t *p, uint16_t *o, unsigned n) {
+  unsigned left = n;
+  while (left) {
+    unsigned m;
+    if (e->k == e->n && (e->stage == GC_ENV_ATTACK || e->stage == GC_ENV_DECAY)) {
+      gc_env_next(e, p); /* the previous sample ended a stage */
+    }
+    if (!gc_env_moving(e->stage)) {
+      uint16_t cur = e->cur;
+      if (e->stage == GC_ENV_IDLE) {
+        *o = cur;
+        return n - left + 1u;
+      }
+      do {
+        *o++ = cur;
+      } while (--left);
+      return n;
+    }
+    m = e->n - e->k < left ? e->n - e->k : left;
+    GC_FAR(env_steps)(e, o, m);
+    e->k += m;
+    o += m;
+    left -= m;
+    if (e->stage == GC_ENV_RELEASE && e->k == e->n) {
+      e->stage = GC_ENV_IDLE; /* complete: the slot frees after this sample */
+      return n - left;
+    }
+  }
+  return n;
+}
+
+#if defined(__PI32V2__) && !defined(GC_C_ONLY)
+#include "prims_pi32.h"
+#define GC_PRIMS_ASM(x) x
+#else
+#define GC_PRIMS_ASM(x)
+#endif
+
+/* The shared SVF without its S18 clamps; returns nonzero when any of them
+ * (or the clamp of 3*low) would have acted, st then being useless. */
+GC_INLINE uint32_t svf_fast(int32_t *st, const int32_t *x, int32_t *y, int32_t f, int32_t q,
+                            unsigned n, int tr3) {
+  const uint32_t off = 262144u;
+  int32_t low = st[0], band = st[1], high;
+  uint32_t bad = 0;
+  do {
+    int32_t s = gc_shl(band, 2u);
+    low = (int32_t)((uint32_t)low + (uint32_t)gc_mulr(s, f));
+    high = (int32_t)((uint32_t)*x - (uint32_t)low - (uint32_t)gc_mulr(s, q));
+    bad |= ((uint32_t)low + off) | ((uint32_t)high + off);
+    band = (int32_t)((uint32_t)band + (uint32_t)gc_mulr(gc_shl(high, 2u), f));
+    bad |= (uint32_t)band + off;
+    s = gc_shl(band, 2u);
+    low = (int32_t)((uint32_t)low + (uint32_t)gc_mulr(s, f));
+    high = (int32_t)((uint32_t)*x++ - (uint32_t)low - (uint32_t)gc_mulr(s, q));
+    bad |= ((uint32_t)low + off) | ((uint32_t)high + off);
+    band = (int32_t)((uint32_t)band + (uint32_t)gc_mulr(gc_shl(high, 2u), f));
+    bad |= (uint32_t)band + off;
+    if (tr3) {
+      s = (int32_t)(3u * (uint32_t)low);
+      bad |= (uint32_t)s + off;
+      *y++ = s;
+    } else {
+      *y++ = low;
+    }
+  } while (--n);
+  st[0] = low;
+  st[1] = band;
+  return bad >> 19;
+}
+GC_HOT static uint32_t svf_fast1(int32_t *st, const int32_t *x, int32_t *y, int32_t f, int32_t q,
+                                 unsigned n) {
+  return svf_fast(st, x, y, f, q, n, 0);
+}
+GC_HOT static uint32_t svf_fast3(int32_t *st, const int32_t *x, int32_t *y, int32_t f, int32_t q,
+                                 unsigned n) {
+  GC_PRIMS_ASM(return pra_svf3(st, x, y, f, q, n);)
+  return svf_fast(st, x, y, f, q, n, 1);
+}
+
+/* tr3 (VA): |x| <= 2^15. f = gc_svf_f(.) and q = gc_svf_q(.) are never negative (gc_mulr). */
+void gc_svf_block(int32_t *st, const int32_t *x, int32_t *y, int32_t f, int32_t q, unsigned n,
+                  int tr3, uint32_t *sat) {
+  int32_t s0 = st[0], s1 = st[1];
+  if ((tr3 ? GC_FAR(svf_fast3) : GC_FAR(svf_fast1))(st, x, y, f, q, n)) {
+    st[0] = s0; /* a clamp acts in this stretch: the exact, counting form */
+    st[1] = s1;
+    do {
+      int32_t v = gc_svf_run(st, *x++, f, q, sat);
+      *y++ = tr3 ? gc_S18i(3 * v, sat) : v;
+    } while (--n);
+  }
+}
+
+GC_HOT static void amp_loop(int32_t *y, const uint16_t *env, uint32_t vel, const uint16_t *lev,
+                            unsigned st, unsigned n) {
+  GC_PRIMS_ASM(if (!st) {
+    pra_amp(y, env, vel, *lev, n);
+    return;
+  })
+  vel = gc_g32(vel);
+  do {
+    int32_t v = *y;
+    uint32_t m = gc_Gw(gc_Gw((uint32_t)(v < 0 ? -v : v), gc_g32(*env++)), vel);
+    int32_t r = (int32_t)gc_Gw(m, gc_g32(*lev));
+    lev += st;
+    r = v < 0 ? -r : r;
+    r = r > 32767 ? 32767 : r;
+    *y++ = r < -32768 ? -32768 : r;
+  } while (--n);
+}
+void gc_amp_block(int32_t *y, const uint16_t *env, uint32_t vel, const uint16_t *lev, unsigned st,
+                  unsigned n) {
+  GC_FAR(amp_loop)(y, env, vel, lev, st, n);
+}
+
+/* Table read (SPEC/02): i = floor(p*N/2^32), u = (p*N) mod 2^32, output
+ * L(T[i],T[(i+1) mod N],u,2^32); u = f*2^bits with f the low 32-bits bits. */
+GC_HOT static void tab_loop(int32_t *o, const int16_t *t, unsigned bits, uint32_t p, uint32_t inc,
+                            unsigned n) {
+  GC_PRIMS_ASM(pra_tab(o, t, bits, p, inc, n); return;)
+  unsigned sh = 32u - bits;
+  uint32_t one = 1u << sh;
+  do {
+    int32_t a = t[p >> sh];
+    int32_t d = t[(p + one) >> sh] - a;
+    *o++ = a + gc_mulr(gc_shl(d, bits), (int32_t)(p & (one - 1u)));
+    p += inc;
+  } while (--n);
+}
+void gc_tab_block(int32_t *o, const int16_t *t, unsigned bits, uint32_t p, uint32_t inc,
+                  unsigned n) {
+  GC_FAR(tab_loop)(o, t, bits, p, inc, n);
+}
+
+GC_HOT static void sin_loop(int32_t *o, uint32_t p, uint32_t inc, unsigned n) {
+  do {
+    *o++ = gc_sin32i(p);
+    p += inc;
+  } while (--n);
+}
+void gc_sin_block(int32_t *o, uint32_t p, uint32_t inc, unsigned n) {
+  GC_FAR(sin_loop)(o, p, inc, n);
+}
+
+GC_HOT static uint32_t noise_loop(int32_t *o, uint32_t v, unsigned n) {
+  GC_PRIMS_ASM(return pra_noise(o, v, n);)
+  if (o) {
+    do {
+      *o++ = gc_noise(&v);
+    } while (--n);
+  } else {
+    do {
+      (void)gc_noise(&v);
+    } while (--n);
+  }
+  return v;
+}
+void gc_noise_block(int32_t *o, uint32_t *rng, unsigned n) {
+  *rng = GC_FAR(noise_loop)(o, *rng, n);
+}
+
+GC_HOT static void addg_loop(int32_t *a, const int32_t *b, uint32_t g, unsigned n) {
+  GC_PRIMS_ASM(mxa_send(a, b, g, n, 0); return;)
+  do {
+    *a++ += gc_G15(*b++, g);
+  } while (--n);
+}
+void gc_addg_block(int32_t *a, const int32_t *b, uint32_t g, unsigned n) {
+  GC_FAR(addg_loop)(a, b, g, n);
+}
+
+GC_HOT static void blend_loop(int32_t *a, const int32_t *b, uint32_t g, unsigned n) {
+  GC_PRIMS_ASM(pra_blend(a, b, g, n); return;)
+  g = gc_g32(g);
+  do {
+    int32_t d = *b++ - *a;
+    int32_t m = (int32_t)(((uint64_t)(uint32_t)(d < 0 ? -d : d) * g + 0x80008000u) >> 32);
+    *a++ += d < 0 ? -m : m;
+  } while (--n);
+}
+void gc_blend_block(int32_t *a, const int32_t *b, uint32_t g, unsigned n) {
+  GC_FAR(blend_loop)(a, b, g, n);
 }

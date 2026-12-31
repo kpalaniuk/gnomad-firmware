@@ -1,5 +1,41 @@
 # What's new
 
+## Gnomad 2.0 (2026-12-31)
+
+On the synth's ABOUT page it reads `GNOMAD V2.0`, and to an installer it is `FM-1_466623`. Its USB port is called
+"Gnomad Synth V2". Every change to the code is in [FORK.md](FORK.md), in the sections that start with "V2".
+
+### New
+
+- **The creature.** Free play fills the screen with him, and the synth opens on it. He is the sound: each knob does something to
+  his body, each kind of sound gives him another hat, and a held chord gives him a stripe and an eye for each note, up to
+  five eyes.
+- **A color for every note**, the same on every sound and in every song: C white, D green, E yellow, F blue, G red, A dark red,
+  B light blue.
+- **Chords on the Gnome.** His sound played one note at a time in V1.
+- **VOWEL works on every key**, from OO to EE. In V1 each key had its own syllable, and on five of them the knob had no way left on
+  one side.
+- **Songs show their notes** on a staff while his band plays. PRESETS turns to the next song.
+- **The drums have names and faces**, and a beat is sixteen boxes you can see.
+- **Left alone**, he tries the knobs himself without changing your sound, then falls asleep.
+
+### Better
+
+- **The five songs play without dropouts.** V1 asked more of the chip than it has: NIGHT BUS needed 126 % of the time available on
+  average. 2.0 makes the same samples in far less time.
+- **Newer FM-1s**: the newer memory chip (UC25HQ80) is recognised, and the display gets the setup its newer panels need.
+- **One command installs it**, over any firmware we know of: `tools/gn_install.py`.
+
+### Gone
+
+- **Advanced mode** and the pages that belonged to it. HOME + SAVE, held for two seconds, now opens a small menu with speaker, lights,
+  calibration and ABOUT.
+
+### Known
+
+- Some sounds other than the Gnome can crackle for a moment when eight keys are struck quickly, again and again.
+- Going to M-VAVE's V15 and back hasn't been done with 2.0 yet ([INSTALL.md](INSTALL.md)).
+
 ## Release 12: Gnomad Synth V1 115e11 (2026-10-20)
 
 On the synth's ABOUT page and in `--info` it reads `GNOMAD V1 115e11`. It supersedes release 11 (`V1 3487b5`) and every

@@ -48,7 +48,8 @@
  *                 row too (round 13); on a kit (KIT, DRUM MACHINE, HAND DRUM, TOMS) the sixteen white keys of
  *                 the lower row pads 1 to 16, F3 to G5, and the eleven black keys the kit's eleven others
  *                 (on a Gnomad kit, round EW-FIXES: a ghost of a drum beside it); the Gnome sings a syllable a key
- *                 (on the Gnomad GNOME the core's own, P20: gn_sound_put sets TALK 12); on another sound every
+ *                 (on the Gnomad GNOME the core's own, P20: gn_sound_put sets TALK 12; in V2 every key starts on
+ *                 AH and VOWEL moves it, TALK 0); on another sound every
  *                 key plays as in Felucca
  * The screens: entering (3i), play (3b; 9b for the Gnome), pick a picture (3c, while ALGORITHM
  * turns), the peek list (while PRESETS turns), loop (3d, SEQ, and while recording), drums (3e), the volumes (GLO), tap tempo (EDIT), saved
@@ -508,7 +509,8 @@ static void gn_sound_put(uint32_t p, uint32_t i)
         }
     }
     if ((s->flags & GNF_SYLL) && gnc_engine(t->eng_req) == GC_GNOME)
-        t->p[P_E7] = 12;                              /* round EW: the Gnome's syllables, a key each (EDIT 2's TALK) */
+        t->p[P_E7] = GN_KIDS ? 0 : 12;                /* round EW: the Gnome's syllables, a key each (EDIT 2's TALK); V2: */
+                                                      /* every key the sound's own, AH, so VOWEL has its whole way on each */
     t->p[P_ED_FX] = 0;                                /* round EW: Easy's sets above are Felucca's recipes, the Gnomad */
     gna_settle(t);                                    /* sound plays as authored: the pages' settings at its own */
 #endif
@@ -1179,6 +1181,9 @@ static void gn_rec_btn(void)
 
 /* PLAY: start and stop, from any page; armed and stopped, the count-in first (an external clock starts the
  * loop itself: no count-in, the recording waits for bar 1); during the count-in, PLAY calls it off */
+#if GN_KIDS_WILD && GN_DEMO_GROOVES
+static void gn_gv_wild(int32_t s);                /* gn_grooves.c */
+#endif
 static void gn_play_btn(void)
 {
     if (gn.arm == GA_COUNT) {
@@ -1197,6 +1202,13 @@ static void gn_play_btn(void)
         fm1_irq_on();
         return;
     }
+#if GN_KIDS_WILD && GN_DEMO_GROOVES
+    if (gn.page == GP_WILD && !song.playing && !chain_busy() && seq_is_empty(&trk[0]) && seq_is_empty(&trk[1]) &&
+        seq_is_empty(&trk[2]) && seq_is_empty(&trk[3])) {
+        gn_gv_wild(1);                                /* (V2: nothing to play yet: the first song) */
+        return;
+    }
+#endif
     transport_req = song.playing || chain_busy() ? 2 : 1;
 }
 
@@ -1809,7 +1821,7 @@ static void gn_cancel_gestures(void)
 static uint32_t gn_page_from_felucca(void)
 {
     const page_t *pg;
-    if (ui.home || ui.menu || ui.confirm)
+    if (GN_KIDS || ui.home || ui.menu || ui.confirm)
         return GP_HOME;
     pg = cur_page();
     switch (pg->fam) {
@@ -1873,6 +1885,11 @@ static void gn_enter(void)
     ui.msg2[0] = 0;
     gn.last_sel = song.sel;
     gn.page = (uint8_t)from;                          /* (round UX-1: Home; UX-4: Felucca's page's own) */
+#if GN_WILD_START
+    if (from == GP_HOME && !bootguard.failed)
+        gn.page = GP_WILD;                            /* V2's test build opens on the creature (gn_hooks.h); on Home if
+                                                       * the last start ended in a crash: main.c gives up after two */
+#endif
     if (from == GP_STEPS) {                           /* (its step: Felucca's STEP page's cursor) */
         gn.cursor = (uint8_t)(ui.cursor % NSTEP);
         gn.vbar = (uint8_t)(gn_grid_ok(song.sel % NTRK) ? gn.cursor / gn_spb((uint32_t)TSEL->p[P_SDIV]) : 0u);
@@ -2110,8 +2127,14 @@ static int gn_switch(void)
         gn.sw_to_easy = !gn.on;
     } else if (!gn.sw_done && gn_since(gn.sw_t0) >= GN_HOLD_MS) {
         gn.sw_done = 1;
+#if GN_KIDS
+        ui.menu = 1;                                  /* V2: Felucca's menu over Easy, which goes on underneath */
+        ui.menu_sel = 0;
+        ui.force = 1;
+#else
         if (gn.on)
             gn_leave();
+#endif
     }
     gn_mark();
     fm1_input_edges(0);                               /* while both are down, the presses are the hold's */
@@ -2119,6 +2142,22 @@ static int gn_switch(void)
     enc_drop();
     return 1;
 }
+
+#if GN_KIDS
+/* V2: the menu open: PRESETS moves, OCT+ is OK, OCT- goes back (ui_menu.c menu_input), any other button shuts it (a
+ * child who got here by chance is out at the next press). The keys play on */
+static void gn_menu(void)
+{
+    uint32_t pressed = fm1_input_edges(0);
+    fm1_input_note_edges();
+    if (pressed & ~(1u << panel.btn[B_OCTDN] | 1u << panel.btn[B_OCTUP])) {
+        gn_cancel(&gn.home_t0, B_HOME);               /* (its press is used up: letting go is no HOME of Easy's, no save) */
+        gn_cancel(&gn.save_t0, B_SAVE);
+        menu_close();
+    } else
+        menu_input(oct_taps(pressed, 1));
+}
+#endif
 
 /* the first main-loop frame (pick 1): the first power-on (no record of ours: gn_mode_marked) starts in
  * Easy, and GNOMAD is the palette until someone picks another (where the skin is built in: GSK_PAL); after
@@ -2435,6 +2474,8 @@ static void gn_reclaim(uint32_t p)
     }
     if (best == GN_NOSND)
         return;
+    if (GN_KIDS && GN_SOUNDS[best].flags & GNF_SYLL)  /* V2: a song saved before it has a Gnome of one voice */
+        t->p[P_VOICE] = V_POLY;
     gn.own_eng[p] = t->eng_req;
     gn.own_pre[p] = t->preset;
     gn.own_usr[p] = t->user;
@@ -2496,7 +2537,7 @@ static void gn_boot_mode(void)
         GN_MODE_BYTE = (uint8_t)((GN_MODE_BYTE & ~GN_MODE_EASY) | (GN_SONG_BYTE & GN_SONG_ADV ? 0u : GN_MODE_EASY));
     else if (GN_MODE_BYTE & GN_MODE_EASY)
         last = gn_song_owned();                       /* (round 25/26's record: Easy's song, in Easy only) */
-    if (GN_MODE_BYTE & GN_MODE_EASY)
+    if (GN_KIDS || (GN_MODE_BYTE & GN_MODE_EASY))     /* (V2: a synth left in Advanced starts here too) */
         gn_enter();
     gn_song_boot(last);                               /* round 25, round 27: the last save, stopped */
 #endif
@@ -2649,6 +2690,12 @@ static int gn_input(void)
     if (song.sel != gn.last_sel)                      /* another track (the editor, a load): the keys, the */
         gn_retarget();                                /* knobs and REC are on it now */
     gn.last_sel = song.sel;
+#if GN_KIDS
+    if (ui.menu) {                                    /* (V2: the menu; the music, saves and the entry's Gnome go on) */
+        gn_menu();
+        return 1;
+    }
+#endif
     pressed = fm1_input_edges(0);
     notes = fm1_input_note_edges();
     if (gn.gest_lock) {                               /* round 9: the music was replaced mid-gesture: the */
@@ -2673,6 +2720,12 @@ static int gn_input(void)
     }
     if (notes)                                        /* (round FLOW-1, M2: a key ends the picture wheel and the sound */
         gn.pick_t = gn.peek_t = 0;                    /* list, which stay till then) */
+#if GN_KIDS_WILD
+    if (pressed)
+        gn.sign_t = 0;                                /* (V2: a button takes the creature's sign down, a key soon) */
+    else if (notes && gn.sign_t && gn_since(gn.sign_t) < GN_SIGN_MS - GN_SIGN_KEY)
+        gn.sign_t = (fm1_ms - (GN_SIGN_MS - GN_SIGN_KEY)) | 1u;
+#endif
     if (gn_btn(B_GLO) || gn_btn(B_FX))
         notes = 0;                                    /* (round FLOW-1: GLO or FX held, a fill's or an audition's keys: */
 #if GN_DEMO_GROOVES                                   /* no step written) */
@@ -2761,6 +2814,10 @@ static int gn_input(void)
 #if GN_DEMO_GROOVES
         if (gn.page == GP_LOOP)                       /* (the loop page: the demo grooves) */
             gn_gv_turn(s);
+#if GN_KIDS_WILD
+        else if (gn.page == GP_WILD && gn_gv_now())   /* (V2, a song on the creature's page: the next one) */
+            gn_gv_wild(s), gn.sign_t = 0;
+#endif
         else
 #endif
             gn_peek(s);
@@ -2836,8 +2893,8 @@ static int gn_leds(void)
     led_put(nl, panel.btn[B_SEQ], GN_LOOP_PAGE(gn.page));
     led_put(nl, panel.btn[B_GLO], gn.page == GP_MIX);
     led_put(nl, panel.btn[B_ARP], TSEL->p[P_AMODE] != 0);
-    led_put(nl, panel.btn[B_REC], song.rec != 0u || (gn.arm == GA_READY && ((fm1_ms / 250u) & 1u) == 0u) ||
-                                      (gn.arm == GA_COUNT && ((fm1_ms / 100u) & 1u) == 0u));   /* armed: blinking */
+    led_put(nl, panel.btn[B_REC], song.rec != 0u || (gn.arm == GA_READY && ((fm1_ms / 500u) & 1u) == 0u) ||
+                                      (gn.arm == GA_COUNT && ((fm1_ms / 250u) & 1u) == 0u));   /* armed: one flash a second; counting in: two */
     if (gn_kit_n(gn_part()) > 8u) {                   /* round UX-3: a kit: the bank shown */
         led_put(nl, panel.btn[B_OCTDN], !gn.bank);
         led_put(nl, panel.btn[B_OCTUP], gn.bank);

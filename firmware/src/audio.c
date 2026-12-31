@@ -36,12 +36,18 @@ static void audio_block(int32_t *out, uint32_t n)       /* mix (fx.c), then Q15 
 #if FELUCCA_GN
     gn_click(out, n);                                   /* Gnomad: the recording's metronome, after the USB tap */
 #endif
+#if GN_ONLY
+    (void)i;
+    GN_FAR(gn_post)(out, &scope_buf[scope_w & (SCOPE_N - 1u)], n);   /* Gnomad: the loop below, from RAM (gn_lean.c) */
+    scope_w += n / 2u;
+#else
     for (i = 0; i < n; i++) {
         if (i & 1u)
             scope_buf[scope_w++ & (SCOPE_N - 1u)] = (int16_t)out[2u * i];
         out[2u * i] *= 1 << OUT_SHIFT;
         out[2u * i + 1u] *= 1 << OUT_SHIFT;
     }
+#endif
 }
 
 /* Overload: two halves in a row above 85 % (the render plus TIMER5 nested in it), fade one voice over the
@@ -118,6 +124,7 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
 #ifdef FM1_INPUT_LAT
             kb_out_tick = t0 + (HALF_FRAMES + b) * DAC_TICKS;   /* when this block plays (seq.c kb_lat) */
 #endif
+            seq_last = b == HALF_FRAMES - CTL;
             audio_block(o + 2u * b, CTL);
         }
         fm1_audio_ack_half();

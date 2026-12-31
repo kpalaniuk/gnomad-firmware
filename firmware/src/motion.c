@@ -60,8 +60,10 @@ static int16_t motion_base_value(const track_t *t, uint32_t id)
 static void motion_restore(track_t *t)
 {
     uint32_t k = trk_index(t), id, f = motion_guard();
-    for (id = 0; id < P_COUNT; id++)
+    for (id = 0; id < P_COUNT; id++) {
+        if (!(id % 32u) && !motion_active[k][id / 32u]) { id += 31u; continue; }   /* Gnomad (V2 speed): none of the 32 */
         if ((motion_active[k][id / 32u] >> (id % 32u)) & 1u) t->p[id] = motion_base[k][id];
+    }
     memset(motion_active[k], 0, sizeof motion_active[k]);
     motion_unguard(f);
 }

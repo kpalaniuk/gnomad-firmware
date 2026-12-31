@@ -14,7 +14,11 @@
  * box is drawn over two calls is drawn again. Animations run on fm1_ms, so they keep their speed
  * however long a frame takes. */
 enum { GV_BOOT, GV_PLAY, GV_PICK, GV_PEEK, GV_LOOP, GV_STEPS, GV_RECORD, GV_DRUMS, GV_MIX, GV_TAP, GV_COUNT, GV_SAVED,
-       GV_SWITCH, GV_HOME, GV_GROOVES, GV_NONE };   /* (round FLOW-1, M2: no deep page, no SONG until real) */
+       GV_SWITCH, GV_HOME, GV_GROOVES,
+#if GN_KIDS_WILD
+       GV_WILD,                                   /* gn_wild.c: draws itself (gn_draw), no parts */
+#endif
+       GV_NONE };   /* (round FLOW-1, M2: no deep page, no SONG until real) */
 static const uint16_t GS_FIELD[5] = {GX_BLUE, GX_GREEN, GX_YELLOW, GX_RED, GX_PAPER};   /* 4: another sound */
 #define GS_BUDGET_PX (240u * 32u)                 /* pixels a call draws at most: a strip is as many rows of
                                                    * its box as fit (64 at most), so no call draws more */
@@ -1040,7 +1044,7 @@ static void gs_loop_words(char *a, char *b)       /* the loop in two lines (each
         str_cpy(a + str_len(a), gs_nbars() == 1u ? " BAR" : " BARS", 24 - str_len(a));
     }
     if (!gs.grid) {
-        str_cpy(b, "ANOTHER GRID: SEE ADVANCED", 27);
+        str_cpy(b, GN_OTHER_GRID, 27);
         return;
     }
     str_cpy(b, gs.snap ? "SNAP ON * " : "SNAP OFF * ", 24);
@@ -1347,7 +1351,7 @@ static void scene_steps(void)
     gs_knobs();
     gs_field(GX_PAPER);
     if (!gs.grid) {
-        gx_text(Q(120), Q(146), &GS_LABEL, 1, "ANOTHER GRID: SEE ADVANCED", GX_INK2);
+        gx_text(Q(120), Q(146), &GS_LABEL, 1, GN_OTHER_GRID, GX_INK2);
         gs_band(GS_HINT_STEPS);
         return;
     }
@@ -1439,7 +1443,7 @@ static void scene_record(void)
         gx_text(Q(190), Q(89), &GS_SMALL, 1, gs.punch ? "HOLDING (REC)" : gs.rec == 3u ? "RECORDING" : "HOLD (REC)", GX_INK);
     }
     if (!gs.grid) {
-        gx_text(Q(120), Q(146), &GS_LABEL, 1, "ANOTHER GRID: SEE ADVANCED", GX_INK2);
+        gx_text(Q(120), Q(146), &GS_LABEL, 1, GN_OTHER_GRID, GX_INK2);
     } else if (gs.playing) {
         int32_t w = (Q(224) - (int32_t)(n - 1u) * Q(4)) / (int32_t)n;
         for (i = 0; i < n; i++) {
@@ -1859,7 +1863,11 @@ static void parts_count(void)
 /* -------------------------------------------------------- switch (3h) --- */
 static void scene_switch(void)
 {
+#if GN_KIDS
+    const char *from = "FOR GROWN-UPS", *to = "MENU";
+#else
     const char *from = gs.to_easy ? "ADVANCED" : "EASY", *to = gs.to_easy ? "EASY" : "ADVANCED";
+#endif
     gx_rect(0, 0, Q(240), Q(150), GX_BLUE);
     gx_text(Q(120), Q(18), &GS_LABEL, 1, from, GX_PAPER);
     gx_path(&GX_ID, "M120 24 V38 M115.5 33.5 L120 38 L124.5 33.5", GX_NONE, GX_PAPER, Q(1.75));
@@ -1914,6 +1922,13 @@ static uint32_t gn_view(void)
     if (gn.tap_t && gn_since(gn.tap_t) < GN_TAP_MS)
         return GV_TAP;
     gn.tap_t = 0;
+#if GN_KIDS_WILD
+    if (gn.page == GP_WILD && (gn.pick_t || gn.peek_t)) {   /* (V2, the creature's page: no list, his sign) */
+        gn.sign = gn.pick_t ? 2u : 1u;
+        gn.sign_t = fm1_ms | 1u;
+        gn.pick_t = gn.peek_t = 0;
+    }
+#endif
     if (gn.pick_t)                                    /* (round FLOW-1, M2: the wheel and the sound list stay, till HOME, */
         return GV_PICK;                               /* PLAY, a key or the other encoder: gn_input) */
     if (gn.peek_t && (gs_grooves() ? gn_since(gn.peek_t) < GN_PEEK_MS : gn_picture() < GN_NPICS))
@@ -1933,6 +1948,10 @@ static uint32_t gn_view(void)
         return GV_RECORD;
     if (gn.page == GP_GROOVES)
         return GV_GROOVES;
+#if GN_KIDS_WILD
+    if (gn.page == GP_WILD)
+        return GV_WILD;
+#endif
     {
         uint32_t snd = gn_shown(gn_part());           /* (round UX-3: any kit shows its pads) */
         return (snd < GN_NSOUNDS && (GN_SOUNDS[snd].flags & GNF_PADS)) || gn_kit_n(gn_part()) ? GV_DRUMS : GV_PLAY;
@@ -2299,7 +2318,11 @@ static void gs_snapshot(uint32_t view)
         }
     gs.tempo = gn.tempo_hold;
     if (view == GV_HOME || view == GV_PLAY || view == GV_DRUMS || view == GV_LOOP || view == GV_STEPS ||
-        view == GV_RECORD || view == GV_MIX || view == GV_GROOVES)
+        view == GV_RECORD || view == GV_MIX || view == GV_GROOVES
+#if GN_KIDS_WILD
+        || view == GV_WILD
+#endif
+        )
         gs.ring = (uint8_t)(gn_ring_of(gn.page) + 1u);
     gs.stored = (uint8_t)(gn.save_ok && gn.music_sig == gn.saved_sig);   /* round UX-5: SAVED, or ON SYNTH */
     if (view == GV_MIX)
@@ -2343,6 +2366,14 @@ static void gs_snapshot(uint32_t view)
 }
 
 #include "gn_screens2.c"
+#if GN_KIDS_WILD
+#include "gn_wild.c"
+static void scene_wild(void) { gx_rect(0, 0, Q(240), Q(240), GX_GREEN); }   /* (gn_draw calls wl_draw instead) */
+static void parts_wild(void) { gs_part(0, 0, 240, 240, 1u); }
+#define GS_WILD(f) , f
+#else
+#define GS_WILD(f)
+#endif
 
 /* the screen Easy has, a box at a time: what changed (or all of it), at most GS_BUDGET_PX pixels a
  * call, then back to the main loop (the editor, the update entry and USB are served between two
@@ -2351,10 +2382,10 @@ static void gs_snapshot(uint32_t view)
 /* each view's scene and its parts, in GV_* order (the tests draw every view through these) */
 static void (*const GS_SCENE[GV_NONE])(void) = {scene_boot, scene_play, scene_pick, scene_peek, scene_loop, scene_steps,
                                                 scene_record, scene_drums, scene_mix, scene_tap, scene_count,
-                                                scene_saved, scene_switch, scene_home, scene_tiles};
+                                                scene_saved, scene_switch, scene_home, scene_tiles GS_WILD(scene_wild)};
 static void (*const GS_PARTS[GV_NONE])(void) = {parts_boot, parts_play, parts_pick, parts_peek, parts_loop, parts_steps,
                                                 parts_record, parts_drums, parts_mix, parts_tap, parts_count,
-                                                parts_saved, parts_switch, parts_home, parts_tiles};
+                                                parts_saved, parts_switch, parts_home, parts_tiles GS_WILD(parts_wild)};
 
 static int gn_draw(void)
 {
@@ -2362,7 +2393,7 @@ static int gn_draw(void)
     static uint32_t gs_frame_n;                       /* .. and Felucca's frame count then (ui_draw: ui.frame) */
     uint32_t v, i;
     gs_owned = 0;
-    if (!gn.on || ui.uboot) {
+    if (!gn.on || ui.uboot || (GN_KIDS && ui.menu)) {
         /* Felucca's pages again: its ground, as main.c leaves the screen before Felucca's first frame,
          * a strip of GS_BUDGET_PX a call like any of Easy's frames (Felucca's input runs meanwhile, its
          * drawing waits), then all of the screen Felucca's (ui.force). In Easy, or during that, the
@@ -2388,6 +2419,21 @@ static int gn_draw(void)
         return 1;
     }
     v = gn_view();
+#if GN_KIDS_WILD
+    if (v == GV_WILD) {                               /* free play: its own frames, only what moved (gn_wild.c) */
+        i = v != gs_shown_view || !gn.drawn || ui.frame != gs_frame_n + 1u || (ui.force && gn_since(gs_frame_ms) >= 1000u);
+        gs_shown_view = (uint8_t)v;
+        gs_shown_n = 0;
+        gs_job.on = 0;
+        ui.force = 0;
+        gs_frame_ms = fm1_ms | 1u;
+        gs_frame_n = ui.frame;
+        gn.drawn = 1;
+        wl_draw((int)i);
+        gs_owned = 1;
+        return 1;
+    }
+#endif
     gs_snapshot(v);
     gs_n = 0;
     GS_PARTS[v]();

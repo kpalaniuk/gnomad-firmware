@@ -10,7 +10,7 @@
  * loop's three (SEQ: the loop, the steps, the record screen, round and round); the four volumes (GLO); Home
  * (round UX-1: HOME, the four tracks at a glance, board GN-03 A); round SEQ-1 (phase 1): the grooves shelf
  * and the song, both "soon" in phase 1. SELECT turns the page ring HOME SOUND GROOVES LOOP STEPS SONG MIX */
-enum { GP_PLAY, GP_LOOP, GP_STEPS, GP_RECORD, GP_MIX, GP_HOME, GP_GROOVES };   /* (round FLOW-1: no SONG page until real) */
+enum { GP_PLAY, GP_LOOP, GP_STEPS, GP_RECORD, GP_MIX, GP_HOME, GP_GROOVES, GP_WILD };   /* (round FLOW-1: no SONG page until real) */
 #define GN_FLOW1 3                        /* round FLOW-1's milestone in this build (the simulator reads what is there) */
 #define GN_LOOP_PAGE(pg) ((pg) >= GP_LOOP && (pg) <= GP_RECORD)
 #define GN_TAP_MS 2000u                   /* the tempo's big number stays after the last EDIT tap */
@@ -182,8 +182,9 @@ static const gn_knob_t GN_TAILS[GN_NTAILS][3] = {
      {GB_E2(96), GN_FX_RING_50}},
 static const gn_sound_t GN_SOUNDS[] = {
     /* -------------------------------------------------------- GNOME (0) --- */
-    /* the Gnome: VOX LEAD, one voice, each key a syllable (gn_key), a little higher than a man */
-    {"GNOME", GN_FEL(GE_VOICE, 1, SING_AH), 0, 0, GNF_SYLL, GN_SET({P_VOICE, V_MONO}, {P_E2, 70}, {P_E3, 3}, {P_REL, 60}, {P_LEVEL, 96}),
+    /* the Gnome: VOX LEAD, one voice, each key a syllable (gn_key), a little higher than a man. V2: he is the sound free play
+     * opens with, so he sings chords (POLY), as every other sound here does; the two arpeggios step through theirs */
+    {"GNOME", GN_FEL(GE_VOICE, 1, SING_AH), 0, 0, GNF_SYLL, GN_SET({P_VOICE, GN_KIDS ? V_POLY : V_MONO}, {P_E2, 70}, {P_E3, 3}, {P_REL, 60}, {P_LEVEL, 96}),
      {GN_LIN(P_E4, 0, 127, 8), GN_FX}},
     {"VOX LEAD", GN_FEL(GE_VOICE, 1, SING_OO), 0, 0, 0, GN_SET({P_LEVEL, 96}), {GB_VOX(2, 90, 8), GN_FX}},
     {"WHISPER", GN_FEL(GE_VOICE, 3, WHISPER_OO), 0, 0, 0, GN_SET({P_ATK, GN_SPEAK}, {P_LEVEL, 100}), {GB_VOX(3, 50, 8), GN_FX}},
@@ -528,6 +529,12 @@ static struct {
     uint8_t undo_kind, undid;             /* what the undo copy is for (GN_UK_*: its latest edit), and what SAVE held
                                            * last undid (GN_UK_NONE: nothing to undo), said in the band 2 s */
     uint32_t undid_t;                     /* .. since (ms | 1) */
+#if GN_KIDS_WILD
+    uint32_t sign_t;                      /* V2: PRESETS or ALGORITHM last turned on the creature's page (ms | 1): his sign */
+    uint8_t sign;                         /* .. 1 PRESETS, 2 ALGORITHM */
+#define GN_SIGN_MS 2600u                  /* it stays this long after the last turn .. */
+#define GN_SIGN_KEY 900u                  /* .. and after a key, this long */
+#endif
 } gn;
 enum { GN_UK_NONE, GN_UK_TAKE, GN_UK_STEP, GN_UK_BARS, GN_UK_SNAP, GN_UK_STEPS };   /* gn.undo_kind (round FLOW-1, M3) */
 #define GN_UK(k) ((k) << 4)                       /* gn_undo_take's force argument: bit 0 afresh, the kind above it */
@@ -792,7 +799,11 @@ static void gn_perf(uint32_t n)
 /* a fingerprint of the music as a saved project holds it (project.c project_capture): the globals, each track's
  * settings as motion's base keeps them, its engine, preset, steps and FM6 patch, the motion store and the song's
  * chain; not the selected track nor the project's name (choosing a track changes no music). The status strip says
- * SAVED only while this is what the last save read back from flash held (gn_saved_now), else ON SYNTH */
+ * SAVED only while this is what the last save read back from flash held (gn_saved_now), else ON SYNTH.
+ * Gnomad V2 (speed): the audio interrupt is held off for one setting at a time, not for the pass (that was 0.26 ms, a
+ * late sound block now and then): a setting is three words the interrupt changes together (its motion's bit, its
+ * base, what sounds), the rest is read as it is. Music that changes during a pass is in it if its place was still to
+ * come, else in the next one, as a change right after a pass always was (tests/gn_ux_test.c edits every place) */
 static uint32_t gn_fnv(uint32_t h, const void *v, uint32_t n)
 {
     const uint8_t *b = v;
@@ -801,23 +812,31 @@ static uint32_t gn_fnv(uint32_t h, const void *v, uint32_t n)
     return h;
 }
 
+#ifndef GN_SIG_AT
+#define GN_SIG_AT() ((void)0)                      /* (tests: the audio interrupt here) */
+#endif
 static uint32_t gn_music_sig(void)
 {
-    uint32_t h = 2166136261u, t, id, f = motion_guard();
+    uint32_t h = 2166136261u, t, id;
     h = gn_fnv(h, song.g, sizeof song.g);
     for (t = 0; t < NTRK; t++) {
         for (id = 0; id < P_COUNT; id++) {
+            uint32_t f = motion_guard();
             int16_t v = motion_base_value(&trk[t], id);
+            motion_unguard(f);
+            GN_SIG_AT();
             h = gn_fnv(h, &v, sizeof v);
         }
         h = gn_fnv(h, &trk[t].eng_req, sizeof trk[t].eng_req);
         h = gn_fnv(h, &trk[t].preset, sizeof trk[t].preset);
         h = gn_fnv(h, trk[t].step, sizeof trk[t].step);
+        GN_SIG_AT();
         h = gn_fnv(h, fm6_patch[t], sizeof fm6_patch[t]);
+        GN_SIG_AT();
     }
     h = gn_fnv(h, &motion, sizeof motion);
+    GN_SIG_AT();
     h = gn_fnv(h, &chain_config, sizeof chain_config);
-    motion_unguard(f);
     return h;
 }
 
@@ -1080,8 +1099,12 @@ static int gn_panic_track(uint32_t p)
     uint32_t ch, note, k;
     if (!GN_START_EASY && !(gn.booted & 2u))
         return 0;
-    for (ch = 0; ch < 16u; ch++)
-        for (note = 0; note < 128u; note++)
+    for (ch = midi_owners[p] ? 0u : 16u; ch < 16u; ch++)     /* (V2 speed: it holds no MIDI note, no table to read) */
+        for (note = 0; note < 128u; note++) {
+            if (!(note & 15u) && midi_row_empty(ch, note)) {
+                note += 15u;
+                continue;
+            }
             if ((midi_notes[ch][note] & GN_MIDI_TRACK_MASK) == p + 1u) {
                 mchord_t *m = mchord_of(ch, note, p + 1u);
                 uint32_t j, n = m ? m->n : 1u;
@@ -1089,6 +1112,7 @@ static int gn_panic_track(uint32_t p)
                     midi_out_event(0x08u | (0x80u | ch) << 8 |
                                    (uint32_t)(m ? m->note[j] : note) << 16);
             }
+        }
     for (k = 0; k < 27u; k++)
         if (kb_trk[k] == p && kb_chn[k]) {
             key_off(k, &trk[p]);

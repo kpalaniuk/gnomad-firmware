@@ -49,6 +49,22 @@
  * hook), before the audio interrupt runs. Everything else runs in the audio interrupt: the core's calls are
  * serialized there, as SPEC/01 requires. */
 
+/* V2 (FORK.md, "V2: the engine's speed"): the core's leaf loops (GC_HOT: no calls) run from RAM, where the flash
+ * cache never drops them: the unused part of the .ram_text region (app.ld: 24 KB, the flash driver takes 3). A host
+ * build has them as plain functions. GN_CORE_RAM 0: all of it in flash, as V1 */
+#ifndef GN_CORE_RAM
+#define GN_CORE_RAM 1
+#endif
+#if GN_CORE_RAM && defined(__PI32V2__)
+#include "fm1_flash.h"                          /* RAMFN, FL_FAR */
+#define GN_RAM RAMFN
+#define GN_FAR(fn) FL_FAR(fn)
+#else
+#define GN_RAM __attribute__((noinline))
+#define GN_FAR(fn) (fn)
+#endif
+#define GC_HOT GN_RAM
+#define GC_FAR(fn) GN_FAR(fn)
 #include "../gnomad-core/gn_core_unity.h"      /* the core, one unit (its macros #undef'd after it) */
 #include "../gnomad-core/gn_core_records.h"    /* the core's drum patch (DRUMS binds it with a kit; generated, checked) */
 #include "../gnomad-content/gn_content.h"      /* the factory banks and PCM in flash (generated, checked: FW-CONTENT) */
@@ -209,6 +225,9 @@ static uint32_t gnc_vel(int32_t ce, const voice_t *v)   /* the velocity the core
         vel >>= 1;
     return vel ? vel : 1u;
 }
+#if GN_ONLY
+static uint8_t gn_loose;               /* (V2 speed) a slot sounds no more and may hold its token (gn_lean_voice.c): gnc_sweep */
+#endif
 static void gnc_clear(voice_t *v) { v->s[0] = v->s[1] = v->s[2] = v->s[3] = 0; }
 
 static void gnc_note_on(track_t *t, voice_t *v)
@@ -386,6 +405,7 @@ static struct {
     uint16_t rest[NTRK][4];
     int32_t hsent[NTRK][4];
 } gnh;
+static uint8_t gn_posts;                   /* batches posted so far, gnh's and gna's (the main loop's: gn_grooves.c gn_gv_settle) */
 
 static uint32_t rd16(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8; }
 
@@ -666,6 +686,7 @@ static void gn_core_host(void)
             gnh.hsent[ti][k] = a;
             RING_PUBLISH();
             gnh.pending[ti] = (uint8_t)n;
+            gn_posts++;
             break;
         }
     }
@@ -701,37 +722,51 @@ static void gn_core_boot(void)
         gnc.core = 0;                                   /* (the Gnomad engines stay silent; Felucca's play) */
 }
 
-/* fx.c mix_block, after Felucca's parts: the core's block into the dry mix */
-static void gn_core_mix(int32_t *mix_l, int32_t *mix_r, uint32_t n)
+/* the core's block of n samples (mono, before GN_CORE_GAIN_Q8), 0 = silence */
+static const int16_t *gn_core_block(uint32_t n)
 {
     uint32_t i;
+    int32_t any = 0;
     if (!gnc.tried)
         gn_core_boot();
     if (!gnc.core || n > CTL)
-        return;
+        return 0;
     gnc.nev = 0;
     gnc_sync_engines();
+#if GN_ONLY
+    if (gnc_drain() && gn_loose) {                      /* (V2 speed: only when a slot went quiet, gn_lean_voice.c) */
+        gn_loose = 0;
+        gnc_sweep();
+    }
+#else
     if (gnc_drain())
         gnc_sweep();                                    /* (after every queued ON: an OFF never precedes its note) */
+#endif
     gnc_sync_controls();
     if (!gnc.nev && gnc.quiet >= GN_CORE_QUIET)
-        return;                                         /* silent for 1 s, no voice, nothing new: no cost */
+        return 0;                                       /* silent for 1 s, no voice, nothing new: no cost */
     if (gc_render_mono(gnc.core, gnc.out, (uint16_t)n, gnc.nev ? gnc.ev : 0, gnc.nev, &gnc.rep) != GC_OK) {
         gnc.errors++;                                   /* (the block's events are rejected as a whole: SPEC/01) */
         gnc.last_status = gnc.rep.status;
         gnc.last_detail = gnc.rep.detail;
-        return;
+        return 0;
     }
     gnc.renders++;
-    {
-        int32_t peak = 0;
-        for (i = 0; i < n; i++) {
-            int32_t s = (gnc.out[i] * GN_CORE_GAIN_Q8) >> 8;
-            mix_l[i] += s;
-            mix_r[i] += s;
-            peak |= s;
-        }
-        gnc.quiet = peak || gnc.rep.voices_active ? 0u : gnc.quiet + (gnc.quiet < GN_CORE_QUIET);
+    for (i = 0; !gnc.rep.voices_active && i < n; i++)   /* (a voice sounds: no need to look) */
+        any |= gnc.out[i];
+    gnc.quiet = any || gnc.rep.voices_active ? 0u : gnc.quiet + (gnc.quiet < GN_CORE_QUIET);
+    return gnc.out;
+}
+
+/* fx.c mix_block, after Felucca's parts: the core's block into the dry mix */
+static void gn_core_mix(int32_t *mix_l, int32_t *mix_r, uint32_t n)
+{
+    const int16_t *x = gn_core_block(n);
+    uint32_t i;
+    for (i = 0; x && i < n; i++) {
+        int32_t s = (x[i] * GN_CORE_GAIN_Q8) >> 8;
+        mix_l[i] += s;
+        mix_r[i] += s;
     }
 }
 
