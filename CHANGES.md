@@ -8,8 +8,8 @@ On the synth's ABOUT page it reads `GNOMAD V2.0`, and to an installer it is `FM-
 ### New
 
 - **The creature.** Free play fills the screen with him, and the synth opens on it. He is the sound: each knob does something to
-  his body, each kind of sound gives him another hat, and a held chord gives him a stripe and an eye for each note, up to
-  five eyes.
+  his body, each kind of sound gives him another hat, and a held chord gives him a stripe for each note and extra eyes,
+  up to five.
 - **A color for every note**, the same on every sound and in every song: C white, D green, E yellow, F blue, G red, A dark red,
   B light blue.
 - **Chords on the Gnome.** His sound played one note at a time in V1.
@@ -24,7 +24,7 @@ On the synth's ABOUT page it reads `GNOMAD V2.0`, and to an installer it is `FM-
 - **The five songs play without dropouts.** V1 asked more of the chip than it has: NIGHT BUS needed 126 % of the time available on
   average. 2.0 makes the same samples in far less time.
 - **Newer FM-1s**: the newer memory chip (UC25HQ80) is recognised, and the display gets the setup its newer panels need.
-- **One command installs it**, over any firmware we know of: `tools/gn_install.py`.
+- **One command installs it**: `tools/gn_install.py`.
 
 ### Gone
 

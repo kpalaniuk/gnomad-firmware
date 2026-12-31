@@ -10,13 +10,12 @@ few minutes, once. The install itself takes about a minute.
 | | |
 |---|---|
 | Runs on | One FM-1 with the newer memory chip (UC25HQ80). The older chip is supported in the code. We haven't run 2.0 on one. |
-| Installing from a **Mac** | Done several times with test builds of 2.0, over an earlier Gnomad. |
+| Installing from a **Mac** | Done, over earlier Gnomad builds. The songs saved on that FM-1 were still there afterwards. |
 | Installing from **Linux** or **Windows** | Not tested by us. It's the same Python script. |
 | Going to **M-VAVE's V15** and back | **Not done with 2.0 yet.** See "Going back". |
 | Going to **Felucca** and back | Not tested by us. |
 
-**If your FM-1 runs an older Gnomad and SAVE always says NOT SAVED**, it has the newer memory chip and the normal install
-can't reach it. Read [issue 5](https://github.com/kpalaniuk/gnomad-firmware/issues/5) first.
+**If SAVE on your synth always says NOT SAVED**, the normal install can't reach it. Read [issue 5](https://github.com/kpalaniuk/gnomad-firmware/issues/5) first.
 
 ## 1. Get the files
 

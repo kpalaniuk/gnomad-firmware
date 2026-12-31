@@ -6,5 +6,5 @@
   "cheat": "https://gnomad.cc/synth/guide/",
   "image": "docs/gnomad/hub.png",
   "color": "#F78E1E",
-  "sounds": "CC0: Versilian Studios VSCO-2 Community Edition and VCSL (piano, flute, sax, kit); tine, string and knocks are our own, made by our script gen_factory_pcm.py"
+  "sounds": "No recordings: the synth works its sounds out as it plays. Its three short samples (tine, string, knocks) are our own, made by tools/gen_factory_pcm.py"
 }
