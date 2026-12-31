@@ -6,5 +6,5 @@
   "cheat": "https://gnomad.cc/synth/guide/",
   "image": "docs/gnomad/hub.png",
   "color": "#F78E1E",
-  "sounds": "No recordings: the synth works its sounds out as it plays. Its three short samples (tine, string, knocks) are our own, made by tools/gen_factory_pcm.py"
+  "sounds": "CC0: Versilian Studios VSCO-2 Community Edition and VCSL, in the source only, not in the firmware. Our own: tine, string and knocks, made by tools/gen_factory_pcm.py. Felucca's drum sounds are made in code by tools/gen_waves.py (GPL-3.0)."
 }
